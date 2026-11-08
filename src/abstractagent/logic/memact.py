@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from abstractcore.tools import ToolCall, ToolDefinition
 
 from .types import LLMRequest
+from abstractruntime.core.vars import DEFAULT_MAX_ITERATIONS
 
 
 class MemActLogic:
@@ -64,7 +65,7 @@ class MemActLogic:
         messages: List[Dict[str, Any]],
         guidance: str = "",
         iteration: int = 1,
-        max_iterations: int = 20,
+        max_iterations: int = DEFAULT_MAX_ITERATIONS,
         vars: Optional[Dict[str, Any]] = None,
     ) -> LLMRequest:
         """Build a base LLM request (adapter injects memory blocks separately)."""

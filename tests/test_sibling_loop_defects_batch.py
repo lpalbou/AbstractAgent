@@ -168,15 +168,15 @@ def _memact_wf():
 # and silently WIDEN to the >=20 inheritance); unparseable junk and booleans
 # fall back to inheritance, never crash, never a 1-iteration child from True.
 _BUDGET_CASES = [
-    (25, None, 25),
-    (5, None, 20),
+    (60, None, 60),
+    (5, None, 50),  # the floor guard is DEFAULT_MAX_ITERATIONS (50 since 2026-11-08)
     (25, 40, 40),
     (25, 8, 8),
     (25, "8", 8),
     (25, "8.5", 8),
     (25, 8.9, 8),
-    (25, "not-a-number", 25),
-    (25, True, 25),
+    (60, "not-a-number", 60),
+    (60, True, 60),
 ]
 
 

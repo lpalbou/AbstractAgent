@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from abstractcore.tools import ToolCall, ToolDefinition
 
 from .types import LLMRequest
+from abstractruntime.core.vars import DEFAULT_MAX_ITERATIONS
 
 _CODE_BLOCK_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)\n```", re.IGNORECASE | re.DOTALL)
 
@@ -134,7 +135,7 @@ class CodeActLogic:
         messages: List[Dict[str, Any]],
         guidance: str = "",
         iteration: int = 1,
-        max_iterations: int = 20,
+        max_iterations: int = DEFAULT_MAX_ITERATIONS,
         vars: Optional[Dict[str, Any]] = None,
     ) -> LLMRequest:
         _ = messages  # history is carried out-of-band via chat messages

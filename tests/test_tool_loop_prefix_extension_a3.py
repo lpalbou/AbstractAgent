@@ -164,7 +164,7 @@ def test_only_the_task_carries_the_grounding_envelope_carriers_and_tails_never(g
         assert tails == [] and durable_tails == []
     else:
         assert carriers == []
-        assert [t["content"] for t in tails] == [f"[loop] iteration {i} of 20." for i in (2, 3, 4)]
+        assert [t["content"] for t in tails] == [f"[loop] iteration {i} of 50." for i in (2, 3, 4)]
         assert [m["content"] for m in durable_tails] == [t["content"] for t in tails], "sent bytes == stored bytes"
 
 

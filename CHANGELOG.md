@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- **Default iteration budget 50, read from the runtime** (operator 2026-11-08: "By default, set it to 50
+  everywhere"): every no-value default in the ReAct, CodeAct and MemAct loops and agents (`ensure_*_vars`,
+  `resolve_max_iterations`, the `max_iterations` parameters, the delegated child's floor guard) now reads
+  AbstractRuntime's `DEFAULT_MAX_ITERATIONS` (50; was a copied 20). Needs the AbstractRuntime release that exports
+  the name: the dependency floor rises with it.
+
 ## [0.6.0] - 2026-11-03
 
 - **Dependency floors**: AbstractRuntime 0.17.0 (was 0.16.0) and AbstractCore 2.33.0 (was 2.30.0), in the base install and the `apple` and `gpu` extras. AbstractRuntime 0.17.0 reports a public update's `update_kind` in replay and interrupts, never fails, a run when its host stops.

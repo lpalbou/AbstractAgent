@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from typing import Any, Dict, Optional
+from abstractruntime.core.vars import DEFAULT_MAX_ITERATIONS
 
 
 def normalize_seed(seed: Any) -> Optional[int]:
@@ -74,7 +75,7 @@ def resolve_max_iterations(
     limits: Any,
     scratchpad: Any,
     *,
-    default: int = 20,
+    default: int = DEFAULT_MAX_ITERATIONS,
 ) -> int:
     """Resolve the iteration budget with PRESENCE-based precedence.
 
@@ -84,10 +85,9 @@ def resolve_max_iterations(
     (agency-caps adversary finding P2-2 — the `explicit-0 or DEFAULT` class:
     an explicit narrow budget must never silently widen).
 
-    The default is 20 — the ONE ruled framework default (maintainer c726
-    "i never said 50" + c786; runtime's agent-node pin and the published
-    basic-agent bundle both carry 20). This package's old 25 was a third
-    value in the ecosystem, the copied-default drift class. Explicit
+    The default is the runtime's DEFAULT_MAX_ITERATIONS (50; operator
+    2026-11-08 "By default, set it to 50 everywhere"), imported by name so
+    no package carries a copy of the number (the old 25 / 20 drift class). Explicit
     workflow/host values stay authoritative (the "workflow decides"
     amendment); the 100 calls/turn failsafe ceiling is enforced upstream
     (runtime compiler / gateway config), never silently here.

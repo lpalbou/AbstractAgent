@@ -33,6 +33,7 @@ from ..logic.builtins import (
     UPDATE_PLAN_TOOL,
 )
 from ..logic.react import ReActLogic
+from abstractruntime.core.vars import DEFAULT_MAX_ITERATIONS
 
 
 def _tool_definitions_from_callables(tools: List[Callable[..., Any]]) -> List[ToolDefinition]:
@@ -65,7 +66,7 @@ class ReactAgent(BaseAgent):
         tools: Optional[List[Callable[..., Any]]] = None,
         on_step: Optional[Callable[[str, Dict[str, Any]], None]] = None,
         hooks: Optional[LoopHooks] = None,
-        max_iterations: int = 20,
+        max_iterations: int = DEFAULT_MAX_ITERATIONS,
         max_history_messages: int = -1,
         # In ReAct, max_tokens IS the output-token cap (kept for compat);
         # max_output_tokens is the honest spelling of the same knob — when both
@@ -319,7 +320,7 @@ def create_react_agent(
     model: Optional[str] = None,
     tools: Optional[List[Callable[..., Any]]] = None,
     on_step: Optional[Callable[[str, Dict[str, Any]], None]] = None,
-    max_iterations: int = 20,
+    max_iterations: int = DEFAULT_MAX_ITERATIONS,
     max_history_messages: int = -1,
     max_tokens: Optional[int] = None,
     max_output_tokens: Optional[int] = None,

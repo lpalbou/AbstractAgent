@@ -48,6 +48,7 @@ from .read_orchestration import (
 )
 from .tool_allowlist import note_pruned_grants
 from ..logic.codeact import CodeActLogic
+from abstractruntime.core.vars import DEFAULT_MAX_ITERATIONS
 
 
 def _new_message(
@@ -156,12 +157,12 @@ def ensure_codeact_vars(run: RunState) -> tuple[Dict[str, Any], Dict[str, Any], 
 
     max_iterations = scratchpad.get("max_iterations")
     if max_iterations is None:
-        scratchpad["max_iterations"] = 20
+        scratchpad["max_iterations"] = DEFAULT_MAX_ITERATIONS
     elif not isinstance(max_iterations, int):
         try:
             scratchpad["max_iterations"] = int(max_iterations)
         except (TypeError, ValueError):
-            scratchpad["max_iterations"] = 20
+            scratchpad["max_iterations"] = DEFAULT_MAX_ITERATIONS
 
     if scratchpad["max_iterations"] < 1:
         scratchpad["max_iterations"] = 1
@@ -1064,8 +1065,8 @@ def create_codeact_workflow(
                     child_iterations = child_val if child_val >= 1 else 1
                 else:
                     # Absent or unparseable: inherit the parent's budget with
-                    # the ruled 20 as the floor guard.
-                    child_iterations = max(int(parent_iterations or 0), 20)
+                    # DEFAULT_MAX_ITERATIONS as the floor guard.
+                    child_iterations = max(int(parent_iterations or 0), DEFAULT_MAX_ITERATIONS)
 
                 sub_vars: Dict[str, Any] = {
                     "context": {"task": combined_task, "messages": []},

@@ -89,10 +89,11 @@ def test_react_delegate_agent_runs_subworkflow_and_returns_tool_observation() ->
     ("parent_budget", "explicit_child", "expected_child_budget"),
     [
         # Agency-caps ruling (2026-07-11): the child inherits the parent's budget
-        # with 20 as the floor guard; the old hardcoded 10 was a fear default.
-        (25, None, 25),
-        # A parent narrowed below the ruling does not narrow the child by default.
-        (5, None, 20),
+        # with the framework default (DEFAULT_MAX_ITERATIONS, 50 since 2026-11-08)
+        # as the floor guard; the old hardcoded 10 was a fear default.
+        (60, None, 60),
+        # A parent narrowed below the default does not narrow the child by default.
+        (5, None, 50),
         # An explicit tool-arg budget wins (operator/model choice, above or below).
         (25, 40, 40),
         (25, 8, 8),

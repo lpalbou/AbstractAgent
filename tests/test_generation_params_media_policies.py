@@ -182,9 +182,10 @@ def test_resolve_max_iterations_explicit_zero_clamps_never_falls_open() -> None:
     assert resolve_max_iterations({"max_iterations": 3}, {"max_iterations": 20}) == 3
     # Absent in limits -> scratchpad seed.
     assert resolve_max_iterations({}, {"max_iterations": 7}) == 7
-    # Absent everywhere -> the ONE ruled framework default (c726/c786: 20).
-    assert resolve_max_iterations({}, {}) == 20
-    assert resolve_max_iterations(None, None) == 20
+    # Absent everywhere -> the ONE framework default (runtime DEFAULT_MAX_ITERATIONS, 50
+    # since operator 2026-11-08; it was 20).
+    assert resolve_max_iterations({}, {}) == 50
+    assert resolve_max_iterations(None, None) == 50
     # Unparseable explicit value skips to the next source, never crashes.
     assert resolve_max_iterations({"max_iterations": "abc"}, {"max_iterations": 4}) == 4
 

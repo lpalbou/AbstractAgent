@@ -26,6 +26,7 @@ from ..logic.builtins import (
     REMEMBER_NOTE_TOOL,
 )
 from ..logic.memact import MemActLogic
+from abstractruntime.core.vars import DEFAULT_MAX_ITERATIONS
 
 
 def _tool_definitions_from_callables(tools: List[Callable[..., Any]]) -> List[ToolDefinition]:
@@ -65,7 +66,7 @@ class MemActAgent(BaseAgent):
         tools: Optional[List[Callable[..., Any]]] = None,
         on_step: Optional[Callable[[str, Dict[str, Any]], None]] = None,
         hooks: Optional[LoopHooks] = None,
-        max_iterations: int = 20,
+        max_iterations: int = DEFAULT_MAX_ITERATIONS,
         max_history_messages: int = -1,
         # max_tokens = the context ACCOUNTING ceiling (drives warn_tokens_pct /
         # context_warning), NOT an output cap. For an output-token cap use
@@ -269,7 +270,7 @@ def create_memact_agent(
     model: Optional[str] = None,
     tools: Optional[List[Callable[..., Any]]] = None,
     on_step: Optional[Callable[[str, Dict[str, Any]], None]] = None,
-    max_iterations: int = 20,
+    max_iterations: int = DEFAULT_MAX_ITERATIONS,
     max_history_messages: int = -1,
     max_tokens: Optional[int] = None,
     max_output_tokens: Optional[int] = None,

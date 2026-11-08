@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from abstractcore.tools import ToolCall
 from abstractruntime import Effect, EffectType, RunState, StepPlan, WorkflowSpec
-from abstractruntime.core.vars import ensure_limits, ensure_namespaces
+from abstractruntime.core.vars import DEFAULT_MAX_ITERATIONS, ensure_limits, ensure_namespaces
 from abstractruntime.session_history import window_transcript
 from abstractruntime.turn_grounding import stamp_user_turn_grounding, strip_turn_grounding
 
@@ -134,7 +134,7 @@ def ensure_react_vars(
     # `runtime.start(vars={"max_iterations": 100})` used to run capped at 20 —
     # the materialized `_limits.max_iterations=20` beat the caller's explicit
     # legacy value at the resolver (limits wins over scratchpad). Explicit
-    # values must win over defaults; the ruled 20 stays the no-value default.
+    # values must win over defaults; the runtime's DEFAULT_MAX_ITERATIONS is the no-value default.
     _raw_limits = run.vars.get("_limits")
     _caller_set_budget = isinstance(_raw_limits, dict) and _raw_limits.get("max_iterations") is not None
     _raw_scratchpad = run.vars.get("scratchpad")
@@ -181,18 +181,18 @@ def ensure_react_vars(
 
     max_iterations = scratchpad.get("max_iterations")
     if max_iterations is None:
-        scratchpad["max_iterations"] = 20
+        scratchpad["max_iterations"] = DEFAULT_MAX_ITERATIONS
     elif not isinstance(max_iterations, int):
         try:
             scratchpad["max_iterations"] = int(max_iterations)
         except (TypeError, ValueError):
-            scratchpad["max_iterations"] = 20
+            scratchpad["max_iterations"] = DEFAULT_MAX_ITERATIONS
     if scratchpad["max_iterations"] < 1:
         scratchpad["max_iterations"] = 1
 
     # 0029 #6: when the caller supplied an explicit legacy/flat budget and did
     # NOT set `_limits.max_iterations` itself, seed limits from it — otherwise
-    # the materialized default (20) silently wins at the resolver.
+    # the materialized default silently wins at the resolver.
     if _legacy_budget and not _caller_set_budget:
         limits["max_iterations"] = scratchpad["max_iterations"]
 
@@ -3034,8 +3034,8 @@ def create_react_workflow(
                     child_iterations = child_val if child_val >= 1 else 1
                 else:
                     # Absent or unparseable: inherit the parent's budget with
-                    # the ruled 20 as the floor guard.
-                    child_iterations = max(int(max_iterations or 0), 20)
+                    # DEFAULT_MAX_ITERATIONS as the floor guard.
+                    child_iterations = max(int(max_iterations or 0), DEFAULT_MAX_ITERATIONS)
 
                 sub_vars: Dict[str, Any] = {
                     "context": {"task": combined_task, "messages": []},

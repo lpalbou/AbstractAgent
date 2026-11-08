@@ -211,11 +211,11 @@ def test_a_tool_loop_rides_its_chrome_on_a_durable_marked_tail_and_stamps_nothin
     assert tail.get("role") == "user"
     assert tail.get("volatile") is None
     assert tail.get("_af_synthetic") == "loop_tail"
-    assert str(tail.get("content") or "") == "[loop] iteration 2 of 20."
+    assert str(tail.get("content") or "") == "[loop] iteration 2 of 50."
     assert _dumps(second[: len(first)]) == _dumps(first)
     # ONE envelope in the whole payload: the task's, stamped when it was sent.
     assert sum("<runtime_metadata>" in str(m.get("content") or "") for m in second) == 1
     assert str(second[0]["content"]).startswith("<runtime_metadata>")
     # The tail is durable: stored exactly as it was sent.
     stored_tails = [m for m in state.vars["context"]["messages"] if m.get("_af_synthetic") == "loop_tail"]
-    assert [m["content"] for m in stored_tails] == ["[loop] iteration 2 of 20."]
+    assert [m["content"] for m in stored_tails] == ["[loop] iteration 2 of 50."]

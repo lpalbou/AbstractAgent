@@ -61,11 +61,15 @@ def test_caller_set_limits_budget_is_never_overridden_by_legacy() -> None:
         assert resolve_max_iterations(limits, scratchpad) == 5, ensure.__name__
 
 
-def test_no_value_default_stays_ruled_20() -> None:
+def test_no_value_default_is_the_runtime_constant_50() -> None:
+    # Operator 2026-11-08: "By default, set it to 50 everywhere" (was the ruled 20).
+    from abstractruntime import DEFAULT_MAX_ITERATIONS
+
+    assert DEFAULT_MAX_ITERATIONS == 50
     for ensure in (ensure_react_vars, ensure_codeact_vars, ensure_memact_vars):
         run = _run({"task": "t"})
         _, scratchpad, _, _, limits = ensure(run)
-        assert resolve_max_iterations(limits, scratchpad) == 20, ensure.__name__
+        assert resolve_max_iterations(limits, scratchpad) == 50, ensure.__name__
 
 
 def _budget_exhausted_vars(tail_messages: list) -> Dict[str, Any]:
