@@ -256,6 +256,20 @@ tool-free, "answer with what you have, say what remains". The turn ends with
 failure, not a truncation the agent caused. An optional `payload.note` is
 quoted to the model verbatim.
 
+**An empty reply can be a deliberate silence.** When the person's message
+mentions entities, the gateway's `POST /runs/start` writes
+`_runtime.mentions` (`{entities: [{entity_id, name}], line}`) and the agent
+reads that the entities answer for themselves. A ReAct reply with no content
+(no tool calls, not cut off, no public update) then ends the turn: ReAct emits
+`parse_silent` (`{cycle, entities}`) instead of `parse_retry_empty`, skips the
+verifier, writes one run-scoped `stayed_silent` event to the ledger
+(`{note: "stayed silent: the mentioned entities answer", entities, iteration}`)
+and completes with `answer: ""` and no assistant message in the transcript.
+Silence is read on the provider's explicit content: a thinking model's
+reasoning never becomes the answer it chose not to give. Without
+`_runtime.mentions` an empty reply is retried as before; a `_runtime.mentions`
+of any other shape raises.
+
 The stuck-streak guard sits BEHIND that: it fires on every
 detection with `action: nudged | repeat_after_nudge | stopped`, and only
 `stopped` ends the turn. A repeat whose answers all FAILED trips at 2

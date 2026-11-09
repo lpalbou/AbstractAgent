@@ -544,6 +544,40 @@ def _turn_notices(scratchpad: Any) -> list:
     return out
 
 
+#: The ledger note a turn leaves when the agent deliberately says nothing
+#: because the person's message was addressed to entities (operator 2026-11-09).
+STAYED_SILENT_NOTE = "stayed silent: the mentioned entities answer"
+
+
+def _mentioned_entity_names(runtime_ns: Any) -> List[str]:
+    """The entities the person's message mentions, by name; [] when it mentions none.
+
+    Read from `_runtime.mentions` exactly as the gateway writes it at `POST /runs/start`
+    (abstractgateway c26d38a2, host-only: a client copy is stripped):
+    `{entities: [{entity_id, name}], line}`. The agent has read the line (the gateway adds
+    it to the context after the history); this only tells the loop that an empty reply
+    is then the agent's deliberate "nothing to add". Any other shape is a host bug and
+    raises: guessing would either retry a silence the person was promised or speak
+    where the entities answer.
+    """
+    mentions = runtime_ns.get("mentions") if isinstance(runtime_ns, dict) else None
+    if mentions is None:
+        return []
+    entities = mentions.get("entities") if isinstance(mentions, dict) else None
+    if not isinstance(entities, list):
+        raise ValueError(
+            "_runtime.mentions must be {entities: [{entity_id, name}], line} as POST /runs/start "
+            f"writes it; got {type(mentions).__name__}"
+        )
+    names: List[str] = []
+    for entity in entities:
+        name = entity.get("name") if isinstance(entity, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"_runtime.mentions.entities: each entry needs a name; got {entity!r}")
+        names.append(name.strip())
+    return names
+
+
 def _observations_all_failed(cycle: Any) -> Optional[bool]:
     """True when every observation of this cycle is a failure, None when the
     cycle produced no observations at all (nothing to judge)."""
@@ -1495,6 +1529,7 @@ def reset_react_turn(run_vars: Dict[str, Any]) -> None:
             "pending_public_update",
             "pending_public_update_rejection",
             "public_action_binding",
+            "stayed_silent",
         ):
             temp.pop(key, None)
 
@@ -2702,6 +2737,38 @@ def create_react_workflow(
                 temp["pending_media"] = last_call_media
             return StepPlan(node_id="parse", next_node="reason")
 
+        # Deliberate silence (operator 2026-11-09). The person's message mentions
+        # entities (`_runtime.mentions`, gateway-written) and the agent was told they
+        # answer for themselves: an empty reply is its "nothing to add", not a fault.
+        # The turn ends with an empty answer (no retry, no verifier pass: review would
+        # judge an empty answer incomplete and send the loop back) and one durable
+        # ledger note. Silence is read on the EXPLICIT content lane: the parser falls
+        # back to private reasoning when content is empty, and a thinking model's
+        # thought must never become the answer it chose not to give. Truncated
+        # replies and rejected tool calls returned above (a fault is not a choice);
+        # a public update, accepted or rejected, is an attempt to speak.
+        explicit = response.get("content") if isinstance(response, dict) else None
+        if (
+            not str(explicit or "").strip()
+            and public_update is None
+            and public_update_rejection is None
+        ):
+            mentioned = _mentioned_entity_names(runtime_ns)
+            if mentioned:
+                temp["final_answer"] = ""
+                temp["stayed_silent"] = True
+                cycle["stayed_silent"] = True
+                emit("parse_silent", {"cycle": cycle_i, "entities": list(mentioned)})
+                return StepPlan(
+                    node_id="parse",
+                    effect=Effect(type=EffectType.EMIT_EVENT, payload={
+                        "name": "stayed_silent",
+                        "scope": "run",
+                        "payload": {"note": STAYED_SILENT_NOTE, "entities": list(mentioned), "iteration": cycle_i},
+                    }),
+                    next_node="done",
+                )
+
         if not isinstance(content, str) or not content.strip():
             if suppress_loop_tail(runtime_ns):
                 _push_inbox(
@@ -3830,7 +3897,8 @@ def create_react_workflow(
     def done_node(run: RunState, ctx) -> StepPlan:
         context, scratchpad, runtime_ns, temp, limits = ensure_react_vars(run)
         task = str(context.get("task", "") or "")
-        answer = str(temp.get("final_answer") or "No answer provided")
+        silent = bool(temp.get("stayed_silent"))
+        answer = "" if silent else str(temp.get("final_answer") or "No answer provided")
 
         # `handed_off` disambiguates composition (visit turns: the RUN continues
         # past this turn's final answer) from true run completion for hook
@@ -3838,7 +3906,8 @@ def create_react_workflow(
         emit("done", {"answer": answer, "handed_off": bool(final_next_node), "outcome": "final_answer"})
 
         messages = context.get("messages")
-        if isinstance(messages, list):
+        # A silent turn put nothing into the conversation: no empty assistant message.
+        if isinstance(messages, list) and not silent:
             last = messages[-1] if messages else None
             last_role = last.get("role") if isinstance(last, dict) else None
             last_content = last.get("content") if isinstance(last, dict) else None

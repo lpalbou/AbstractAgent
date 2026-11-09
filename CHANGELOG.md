@@ -14,6 +14,13 @@
   (`_limits.max_iterations_ceiling`) is carried into every delegated child and caps it. One rule for the three loops
   (`generation_params.delegated_child_limits`). The tool's description says the argument is at most the parent's
   budget and no longer promises a minimum.
+- **The agent can stay out of a message addressed to entities** (operator 2026-11-09): when the person's message
+  mentions entities, the gateway writes `_runtime.mentions` at `POST /runs/start` and tells the agent the entities
+  answer for themselves. An empty ReAct reply is then the agent's deliberate "nothing to add": the turn completes with
+  an empty answer, no "Your previous response was empty" retry, no verifier pass, no assistant message in the
+  transcript, and one run-scoped `stayed_silent` ledger event ("stayed silent: the mentioned entities answer"; hook
+  step `parse_silent`). A thinking model's reasoning is never shown in place of the answer it chose not to give.
+  Without mentions an empty reply is retried as before. See [docs/hooks.md](docs/hooks.md).
 
 ## [0.6.0] - 2026-11-03
 

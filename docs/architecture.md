@@ -81,6 +81,7 @@ flowchart TD
   parse -->|tool calls| act --> observe --> reason
   act -->|ASK_USER wait| handle_user_response --> reason
   parse -->|retry: empty reply, plan followthrough, …| reason
+  parse -->|empty reply, entities mentioned: silent| done
   parse -->|final answer| maybe_review
   maybe_review -->|review off or skipped| done
   maybe_review -->|review_mode on| review --> review_parse

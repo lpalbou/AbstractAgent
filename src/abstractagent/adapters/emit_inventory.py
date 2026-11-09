@@ -89,6 +89,12 @@ REACT_STEPS = COMMON_STEPS | frozenset(
         "parse_retry_empty",
         "parse_retry_plan_only",
         "parse_retry_truncated",
+        # Deliberate silence (operator 2026-11-09): the person's message
+        # mentions entities (`_runtime.mentions`) and the reply is empty, so
+        # the turn ends with an empty answer instead of `parse_retry_empty` —
+        # payload {cycle, entities}. The durable twin is the `stayed_silent`
+        # run-scoped EMIT_EVENT record in the ledger.
+        "parse_silent",
         # Tool-call format repair (2026-10-03, shipped round 14): AbstractCore
         # reported `metadata.tool_call_error` (code invalid_tool_syntax |
         # unavailable_tool) and accepted ZERO calls; the model is asked once
