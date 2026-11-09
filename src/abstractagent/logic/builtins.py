@@ -344,7 +344,7 @@ DELEGATE_AGENT_TOOL = ToolDefinition(
             "type": "integer",
             "description": (
                 "Iteration budget for the delegated agent (optional). "
-                "When omitted, the delegated agent inherits the parent's budget (min 20)."
+                "When omitted, the delegated agent inherits the parent's budget."
             ),
             "default": None,
         },

@@ -88,20 +88,21 @@ def test_react_delegate_agent_runs_subworkflow_and_returns_tool_observation() ->
 @pytest.mark.parametrize(
     ("parent_budget", "explicit_child", "expected_child_budget"),
     [
-        # Agency-caps ruling (2026-07-11): the child inherits the parent's budget
-        # with the framework default (DEFAULT_MAX_ITERATIONS, 50 since 2026-11-08)
-        # as the floor guard; the old hardcoded 10 was a fear default.
+        # The child inherits the parent's budget exactly (2026-11-09: a parent
+        # limited to 7 used to widen its child to the 50 default); the old
+        # hardcoded 10 was a fear default.
         (60, None, 60),
-        # A parent narrowed below the default does not narrow the child by default.
-        (5, None, 50),
+        (7, None, 7),
+        (5, None, 5),
         # An explicit tool-arg budget wins (operator/model choice, above or below).
+        (7, 12, 12),
         (25, 40, 40),
         (25, 8, 8),
     ],
 )
 def test_react_delegate_child_iteration_budget(parent_budget: int, explicit_child: Optional[int], expected_child_budget: int) -> None:
     """The delegated child's `_limits.max_iterations` follows the caps ruling:
-    inherit parent (min 20) by default; an explicit `max_iterations` arg wins."""
+    inherit the parent's budget by default (never widened); an explicit `max_iterations` arg wins."""
 
     seen_child_budgets: list[int] = []
     call_count: dict[str, int] = {}

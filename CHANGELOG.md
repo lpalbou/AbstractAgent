@@ -4,9 +4,13 @@
 
 - **Default iteration budget 50, read from the runtime** (operator 2026-11-08: "By default, set it to 50
   everywhere"): every no-value default in the ReAct, CodeAct and MemAct loops and agents (`ensure_*_vars`,
-  `resolve_max_iterations`, the `max_iterations` parameters, the delegated child's floor guard) now reads
-  AbstractRuntime's `DEFAULT_MAX_ITERATIONS` (50; was a copied 20). Needs the AbstractRuntime release that exports
-  the name: the dependency floor rises with it.
+  `resolve_max_iterations`, the `max_iterations` parameters) now reads AbstractRuntime's `DEFAULT_MAX_ITERATIONS`
+  (50; was a copied 20). Needs the AbstractRuntime release that exports the name: the dependency floor rises with it.
+- **A delegated sub-agent inherits its parent's iteration limit exactly**: `delegate_agent` without a
+  `max_iterations` argument used to give the child `max(parent, default)`, so a parent limited to 7 delegated a child
+  of 50 (20 before the default moved). The child now runs with the parent's limit, in ReAct, CodeAct and MemAct; an
+  explicit `max_iterations` argument still wins (parent 7, argument 12: the child gets 12). The tool's description no
+  longer promises a minimum.
 
 ## [0.6.0] - 2026-11-03
 

@@ -3009,13 +3009,13 @@ def create_react_workflow(
                 if delegated_context:
                     combined_task = f"{delegated_task}\n\nContext:\n{delegated_context}"
 
-                # Child iteration budget (agency-caps ruling 2026-07-11: default caps are
-                # 20; below-20 is an operator's explicit choice, never a code default).
-                # The old hardcoded 10 was a fear-shaped number — a delegated research
-                # subtask is exactly where iterate-until-satisfied matters. The child
-                # inherits the PARENT's budget (a sub-agent is not a lesser agent), with
-                # the ruled 20 as the floor guard against a parent that was itself
-                # narrowed below the ruling. An explicit `max_iterations` tool arg wins.
+                # Child iteration budget. The old hardcoded 10 was a fear-shaped number —
+                # a delegated research subtask is exactly where iterate-until-satisfied
+                # matters. The child inherits the PARENT's budget exactly (a sub-agent is
+                # not a lesser agent, nor a wider one): no floor, so a parent limited to 7
+                # never delegates a child of 50 (2026-11-09; DEFAULT_MAX_ITERATIONS is the
+                # no-value default, already applied to the parent by the resolver). An
+                # explicit `max_iterations` tool arg wins.
                 # Arg-coercion tolerance: budgets can arrive as strings/floats
                 # ("8.5" raised in int() and silently WIDENED an explicit narrow
                 # budget to the >=20 inheritance — the fable5 P1 find 2026-07-13).
@@ -3033,9 +3033,8 @@ def create_react_workflow(
                     # inheritance default.
                     child_iterations = child_val if child_val >= 1 else 1
                 else:
-                    # Absent or unparseable: inherit the parent's budget with
-                    # DEFAULT_MAX_ITERATIONS as the floor guard.
-                    child_iterations = max(int(max_iterations or 0), DEFAULT_MAX_ITERATIONS)
+                    # Absent or unparseable: inherit the parent's resolved budget.
+                    child_iterations = max_iterations
 
                 sub_vars: Dict[str, Any] = {
                     "context": {"task": combined_task, "messages": []},

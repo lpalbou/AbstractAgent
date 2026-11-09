@@ -1042,7 +1042,8 @@ def create_codeact_workflow(
                 # Child iteration budget (backlog 0012 / C3 — ReAct's ruled resolution
                 # applied to this sibling; the shared DELEGATE_AGENT_TOOL schema already
                 # documents it): an explicit `max_iterations` tool arg wins; otherwise
-                # the child inherits the PARENT's budget with the ruled 20 as floor.
+                # the child inherits the PARENT's budget exactly (no floor: a parent
+                # limited to 7 never delegates a child of 50; 2026-11-09).
                 # The old hardcoded 10 made the shared schema lie for this loop.
                 parent_iterations = resolve_max_iterations(
                     run.vars.get("_limits") if isinstance(run.vars.get("_limits"), dict) else {},
@@ -1064,9 +1065,10 @@ def create_codeact_workflow(
                     # inheritance default.
                     child_iterations = child_val if child_val >= 1 else 1
                 else:
-                    # Absent or unparseable: inherit the parent's budget with
-                    # DEFAULT_MAX_ITERATIONS as the floor guard.
-                    child_iterations = max(int(parent_iterations or 0), DEFAULT_MAX_ITERATIONS)
+                    # Absent or unparseable: inherit the parent's resolved budget
+                    # (the resolver already applies DEFAULT_MAX_ITERATIONS when the
+                    # parent has none).
+                    child_iterations = parent_iterations
 
                 sub_vars: Dict[str, Any] = {
                     "context": {"task": combined_task, "messages": []},

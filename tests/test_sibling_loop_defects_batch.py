@@ -161,15 +161,19 @@ def _memact_wf():
 
 
 # 0012 validation matrix from the backlog item: (parent, explicit_arg) -> child.
-# Explicit arg WINS (even below 20 — an operator's explicit choice); otherwise
-# inherit the parent with the ruled 20 floor. Arg-coercion rows (fable5 P1
+# Explicit arg WINS (above or below the parent); otherwise the child inherits the
+# parent's budget exactly - a parent limited to 7 never delegates a child of 50
+# (operator 2026-11-08 "50 everywhere" is the no-value default, not a floor that
+# widens an explicit parent limit). Arg-coercion rows (fable5 P1
 # 2026-07-13): tool-call formats deliver budgets as strings/floats — "8" and
 # "8.5" must both honor the explicit narrow intent (int("8.5") used to raise
 # and silently WIDEN to the >=20 inheritance); unparseable junk and booleans
 # fall back to inheritance, never crash, never a 1-iteration child from True.
 _BUDGET_CASES = [
     (60, None, 60),
-    (5, None, 50),  # the floor guard is DEFAULT_MAX_ITERATIONS (50 since 2026-11-08)
+    (5, None, 5),  # no floor: never widen past the parent's limit
+    (7, None, 7),
+    (7, 12, 12),  # an explicit child value wins
     (25, 40, 40),
     (25, 8, 8),
     (25, "8", 8),
