@@ -15,7 +15,7 @@ from abstractruntime.turn_grounding import stamp_user_turn_grounding
 
 from .generation_params import (
     DELEGATE_SUBSTRATE_KEYS,
-    coerce_iterations,
+    delegated_child_limits,
     coerce_verifier_tool_arguments,
     compose_prompt_slots,
     context_usage_warning,
@@ -1040,35 +1040,28 @@ def create_codeact_workflow(
                     combined_task = f"{delegated_task}\n\nContext:\n{delegated_context}"
 
                 # Child iteration budget (backlog 0012 / C3 — ReAct's ruled resolution
-                # applied to this sibling; the shared DELEGATE_AGENT_TOOL schema already
-                # documents it): an explicit `max_iterations` tool arg wins; otherwise
-                # the child inherits the PARENT's budget exactly (no floor: a parent
-                # limited to 7 never delegates a child of 50; 2026-11-09).
+                # applied to this sibling): a sub-agent is never WIDER than its parent —
+                # the parent's budget, or the model's explicit `max_iterations` arg when
+                # that is lower (min(explicit, parent); review 2026-11-09: a parent
+                # limited to 7 delegated 10000) — and it carries the parent's operator
+                # ceiling (`_limits.max_iterations_ceiling`) so it binds every level.
                 # The old hardcoded 10 made the shared schema lie for this loop.
+                parent_limits = run.vars.get("_limits") if isinstance(run.vars.get("_limits"), dict) else {}
                 parent_iterations = resolve_max_iterations(
-                    run.vars.get("_limits") if isinstance(run.vars.get("_limits"), dict) else {},
+                    parent_limits,
                     run.vars.get("scratchpad") if isinstance(run.vars.get("scratchpad"), dict) else {},
                 )
                 # Arg-coercion tolerance (fable5 P1 2026-07-13): string-float
-                # budgets ("8.5") raised in int() and silently widened.
+                # budgets ("8.5") raised in int().
                 raw_child_iters = args.get("max_iterations")
-                child_val = coerce_iterations(raw_child_iters) if raw_child_iters is not None else None
-                if raw_child_iters is not None and child_val is None:
+                child_limits, child_budget_unparseable = delegated_child_limits(
+                    raw_child_iters, parent_limits, parent_iterations
+                )
+                if child_budget_unparseable:
                     emit(
                         "delegate_agent_budget_fallback",
                         {"raw": str(raw_child_iters), "warning": "#FALLBACK unparseable max_iterations; inheriting parent"},
                     )
-                if isinstance(child_val, int):
-                    # Explicit values are honored even when falsy (0029 #15,
-                    # resolver-contract parity): explicit <=0 clamps to the
-                    # loop floor of 1 — it must never silently WIDEN to the
-                    # inheritance default.
-                    child_iterations = child_val if child_val >= 1 else 1
-                else:
-                    # Absent or unparseable: inherit the parent's resolved budget
-                    # (the resolver already applies DEFAULT_MAX_ITERATIONS when the
-                    # parent has none).
-                    child_iterations = parent_iterations
 
                 sub_vars: Dict[str, Any] = {
                     "context": {"task": combined_task, "messages": []},
@@ -1082,7 +1075,7 @@ def create_codeact_workflow(
                             "- Return a concise result suitable for the parent agent to act on.\n"
                         ),
                     },
-                    "_limits": {"max_iterations": child_iterations},
+                    "_limits": child_limits,
                 }
                 # Substrate + sampling inheritance (fable5 A-F7/B-F6 2026-07-13;
                 # see react_runtime's delegate branch): the child inherits the

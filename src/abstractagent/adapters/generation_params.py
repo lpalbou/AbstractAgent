@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 from abstractruntime.core.vars import DEFAULT_MAX_ITERATIONS
 
 
@@ -548,6 +548,34 @@ def coerce_iterations(raw: Any) -> Optional[int]:
         return int(float(raw))
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def delegated_child_limits(
+    raw_explicit: Any, parent_limits: Any, parent_iterations: int
+) -> Tuple[Dict[str, int], bool]:
+    """The `_limits` a delegated sub-agent starts with (ReAct, CodeAct, MemAct): never more than its parent.
+
+    The child runs with the parent's resolved budget, or with the model's explicit `max_iterations` argument when
+    that is LOWER: min(explicit, parent). An explicit value never widens the tree (review 2026-11-09: a parent the
+    person limited to 7 delegated 10000, and recursion widened every level); an explicit value <= 0 clamps to the
+    loop floor of 1. The parent's operator ceiling (`_limits.max_iterations_ceiling`, served by the host into entity
+    runs and enforced by Runtime.start) is carried into the child, so it binds every delegated level, and the child's
+    budget never exceeds it.
+
+    Returns (limits, unparseable): `unparseable` is True when an explicit argument was given but is not a number;
+    the caller emits its #FALLBACK event and the child inherits the parent's budget.
+    """
+    parent = max(1, int(parent_iterations))
+    explicit = coerce_iterations(raw_explicit) if raw_explicit is not None else None
+    child = parent if explicit is None else min(max(1, explicit), parent)
+    limits: Dict[str, int] = {}
+    raw_ceiling = parent_limits.get("max_iterations_ceiling") if isinstance(parent_limits, dict) else None
+    ceiling = coerce_iterations(raw_ceiling) if raw_ceiling is not None else None
+    if ceiling is not None and ceiling > 0:
+        limits["max_iterations_ceiling"] = ceiling
+        child = min(child, ceiling)
+    limits["max_iterations"] = child
+    return limits, raw_explicit is not None and explicit is None
 
 
 def runtime_llm_params(

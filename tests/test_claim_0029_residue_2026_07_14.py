@@ -296,12 +296,16 @@ def test_hook_steering_discarded_on_failed_and_cancelled_runs() -> None:
 def test_delegate_explicit_zero_budget_clamps_never_widens() -> None:
     """0029 #15b: explicit max_iterations=0 used to silently WIDEN to
     max(parent, 20); the resolver clamps explicit 0 to the floor of 1 —
-    one contract at both sites now."""
+    one contract at both sites now. The three loops share one rule
+    (`delegated_child_limits`, 2026-11-09: never wider than the parent)."""
     import inspect
 
     from abstractagent.adapters import codeact_runtime, memact_runtime, react_runtime
+    from abstractagent.adapters.generation_params import delegated_child_limits
 
+    assert delegated_child_limits(0, {}, 25)[0]["max_iterations"] == 1
+    assert delegated_child_limits(-4, {}, 25)[0]["max_iterations"] == 1
     for mod in (react_runtime, codeact_runtime, memact_runtime):
         src = inspect.getsource(mod)
-        assert "child_iterations = child_val if child_val >= 1 else 1" in src, mod.__name__
+        assert "delegated_child_limits(" in src, mod.__name__
         assert "child_iterations = child_val if isinstance(child_val, int) else 0" not in src, mod.__name__

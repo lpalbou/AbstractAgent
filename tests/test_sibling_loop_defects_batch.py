@@ -9,10 +9,10 @@ Three maintainer-endorsed defect fixes from the 2026-07-12 loops meta-audit:
   flag-gated (`_runtime.codeact_fenced_fallback`, default ON because the
   shipped prompt teaches the fence — the default flip belongs to proposal A1's
   native-primary wave, not a defect fix).
-- 0012 (C3): the shared DELEGATE_AGENT_TOOL schema documents "child inherits
-  the parent's budget (min 20); explicit max_iterations wins" — ReAct honors
-  it; CodeAct/MemAct hardcoded 10 and ignored the argument (the schema lied
-  for two of three loops). Fixed by mirroring ReAct's ruled resolution.
+- 0012 (C3): the shared DELEGATE_AGENT_TOOL schema documents the delegated
+  child's budget — ReAct honored it; CodeAct/MemAct hardcoded 10 and ignored
+  the argument (the schema lied for two of three loops). Fixed by mirroring
+  ReAct's ruled resolution (2026-11-09: min(explicit, parent), ceiling carried).
 - 0013 (C4): MemActAgent accepted plan_mode/review_mode/review_max_rounds and
   read none of them (silent fall-open). Removed — passing them raises
   TypeError (loud by construction).
@@ -126,10 +126,19 @@ def test_codeact_fenced_execution_does_not_inject_hidden_timeout() -> None:
     ]
 
 
-def _delegate_act_run(*, workflow_id: str, parent_max: int, arg_max: Optional[int]) -> RunState:
+def _delegate_act_run(
+    *, workflow_id: str, parent_max: int, arg_max: Optional[int], ceiling: Optional[int] = None
+) -> RunState:
     args: Dict[str, Any] = {"task": "sub task"}
     if arg_max is not None:
         args["max_iterations"] = arg_max
+    limits: Dict[str, Any] = {
+        "max_iterations": parent_max,
+        "max_history_messages": -1,
+        "max_tokens": 32768,
+    }
+    if ceiling is not None:
+        limits["max_iterations_ceiling"] = ceiling
     return RunState(
         run_id="r-delegate",
         workflow_id=workflow_id,
@@ -144,11 +153,7 @@ def _delegate_act_run(*, workflow_id: str, parent_max: int, arg_max: Optional[in
                     {"name": "delegate_agent", "arguments": args, "call_id": "d1"}
                 ]
             },
-            "_limits": {
-                "max_iterations": parent_max,
-                "max_history_messages": -1,
-                "max_tokens": 32768,
-            },
+            "_limits": limits,
         },
     )
 
@@ -161,10 +166,11 @@ def _memact_wf():
 
 
 # 0012 validation matrix from the backlog item: (parent, explicit_arg) -> child.
-# Explicit arg WINS (above or below the parent); otherwise the child inherits the
-# parent's budget exactly - a parent limited to 7 never delegates a child of 50
-# (operator 2026-11-08 "50 everywhere" is the no-value default, not a floor that
-# widens an explicit parent limit). Arg-coercion rows (fable5 P1
+# A child is never wider than its parent: min(explicit arg, parent) (review
+# 2026-11-09: a parent limited to 7 delegated 10000); without an arg the child
+# inherits the parent's budget exactly - a parent limited to 7 never delegates a
+# child of 50 (operator 2026-11-08 "50 everywhere" is the no-value default, not a
+# floor that widens an explicit parent limit). Arg-coercion rows (fable5 P1
 # 2026-07-13): tool-call formats deliver budgets as strings/floats — "8" and
 # "8.5" must both honor the explicit narrow intent (int("8.5") used to raise
 # and silently WIDEN to the >=20 inheritance); unparseable junk and booleans
@@ -173,9 +179,12 @@ _BUDGET_CASES = [
     (60, None, 60),
     (5, None, 5),  # no floor: never widen past the parent's limit
     (7, None, 7),
-    (7, 12, 12),  # an explicit child value wins
-    (25, 40, 40),
+    (7, 12, 7),  # an explicit value above the parent is capped at the parent
+    (7, 10000, 7),
+    (25, 40, 25),
+    (50, 12, 12),  # an explicit value below the parent narrows the child
     (25, 8, 8),
+    (25, 0, 1),  # explicit <= 0 clamps to the loop floor, never widens
     (25, "8", 8),
     (25, "8.5", 8),
     (25, 8.9, 8),
@@ -204,6 +213,29 @@ def test_memact_delegate_child_budget_honors_schema(parent_max, arg_max, expecte
     assert plan.effect is not None and plan.effect.type.value == "start_subworkflow"
     child_limits = plan.effect.payload["vars"]["_limits"]
     assert child_limits["max_iterations"] == expected
+
+
+@pytest.mark.parametrize("make_wf,workflow_id", [(lambda: _codeact_wf(), "codeact_agent"), (lambda: _memact_wf(), "memact_agent")])
+def test_delegate_child_carries_the_parents_ceiling(make_wf, workflow_id) -> None:
+    # An entity run's operator ceiling (`_limits.max_iterations_ceiling`, served by the host) binds delegated children.
+    run = _delegate_act_run(workflow_id=workflow_id, parent_max=100, arg_max=10000, ceiling=100)
+    plan = make_wf().get_node("act")(run, _Ctx())
+    assert plan.effect is not None and plan.effect.type.value == "start_subworkflow"
+    child_limits = plan.effect.payload["vars"]["_limits"]
+    assert child_limits["max_iterations"] == 100
+    assert child_limits["max_iterations_ceiling"] == 100
+
+
+def test_delegated_child_limits_never_exceed_the_ceiling() -> None:
+    from abstractagent.adapters.generation_params import delegated_child_limits
+
+    # A parent budget above its ceiling (not reachable through Runtime.start, which refuses it) still yields a child
+    # at the ceiling, never a child Runtime.start would refuse.
+    assert delegated_child_limits(None, {"max_iterations_ceiling": 100}, 150) == (
+        {"max_iterations": 100, "max_iterations_ceiling": 100}, False
+    )
+    assert delegated_child_limits("junk", {}, 7) == ({"max_iterations": 7}, True)
+    assert delegated_child_limits(10000, {"max_iterations": 7}, 7) == ({"max_iterations": 7}, False)
 
 
 def test_codeact_empty_retry_streak_resets_on_successful_parse() -> None:

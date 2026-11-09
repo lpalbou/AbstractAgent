@@ -94,17 +94,38 @@ def test_react_delegate_agent_runs_subworkflow_and_returns_tool_observation() ->
         (60, None, 60),
         (7, None, 7),
         (5, None, 5),
-        # An explicit tool-arg budget wins (operator/model choice, above or below).
-        (7, 12, 12),
-        (25, 40, 40),
+        # An explicit tool-arg budget narrows the child, never widens it: min(explicit, parent)
+        # (review 2026-11-09: a parent the person limited to 7 delegated 10000).
+        (7, 12, 7),
+        (7, 10000, 7),
+        (25, 40, 25),
+        (50, 12, 12),
         (25, 8, 8),
+        (25, 0, 1),  # explicit <= 0 clamps to the loop floor, never widens
     ],
 )
 def test_react_delegate_child_iteration_budget(parent_budget: int, explicit_child: Optional[int], expected_child_budget: int) -> None:
     """The delegated child's `_limits.max_iterations` follows the caps ruling:
-    inherit the parent's budget by default (never widened); an explicit `max_iterations` arg wins."""
+    inherit the parent's budget by default; an explicit `max_iterations` arg only narrows it."""
+    seen = _react_child_limits(parent_limits={"max_iterations": parent_budget}, explicit_child=explicit_child)
+    assert seen and seen[0]["max_iterations"] == expected_child_budget
 
-    seen_child_budgets: list[int] = []
+
+@pytest.mark.basic
+def test_react_delegate_child_carries_the_parents_ceiling() -> None:
+    """An entity run's operator ceiling (`_limits.max_iterations_ceiling`, served by the host) binds the delegated
+    child: the child is capped at it and carries it, so every delegated level stays under it."""
+    seen = _react_child_limits(
+        parent_limits={"max_iterations": 100, "max_iterations_ceiling": 100}, explicit_child=10000
+    )
+    assert seen and seen[0]["max_iterations"] == 100
+    assert seen[0]["max_iterations_ceiling"] == 100
+
+
+def _react_child_limits(*, parent_limits: Dict[str, Any], explicit_child: Any) -> list[Dict[str, Any]]:
+    """Run a ReAct parent that delegates once; return the `_limits` each delegated child started with."""
+
+    seen_child_limits: list[Dict[str, Any]] = []
     call_count: dict[str, int] = {}
 
     def llm_handler(run: RunState, effect: Effect, default_next_node: Optional[str]) -> EffectOutcome:
@@ -114,7 +135,7 @@ def test_react_delegate_child_iteration_budget(parent_budget: int, explicit_chil
         if bool(getattr(run, "parent_run_id", None)):
             limits = run.vars.get("_limits") if isinstance(run.vars, dict) else None
             if isinstance(limits, dict):
-                seen_child_budgets.append(int(limits.get("max_iterations") or 0))
+                seen_child_limits.append(dict(limits))
             return EffectOutcome.completed({"content": "Child answer", "tool_calls": [], "finish_reason": "stop"})
 
         if call_count[run.run_id] == 1:
@@ -141,7 +162,7 @@ def test_react_delegate_child_iteration_budget(parent_budget: int, explicit_chil
     runtime.workflow_registry.register(workflow)
 
     vars_ = _base_vars(task="Parent task")
-    vars_["_limits"] = {"max_iterations": parent_budget}
+    vars_["_limits"] = dict(parent_limits)
     run_id = runtime.start(workflow=workflow, vars=vars_, actor_id=None, session_id=None)
 
     for _ in range(200):
@@ -150,7 +171,7 @@ def test_react_delegate_child_iteration_budget(parent_budget: int, explicit_chil
             break
 
     assert runtime.get_state(run_id).status == RunStatus.COMPLETED
-    assert seen_child_budgets and seen_child_budgets[0] == expected_child_budget
+    return seen_child_limits
 
 
 def _run_delegate_with(

@@ -343,7 +343,7 @@ DELEGATE_AGENT_TOOL = ToolDefinition(
         "max_iterations": {
             "type": "integer",
             "description": (
-                "Iteration budget for the delegated agent (optional). "
+                "Iteration budget for the delegated agent (optional), at most the parent's own budget. "
                 "When omitted, the delegated agent inherits the parent's budget."
             ),
             "default": None,
