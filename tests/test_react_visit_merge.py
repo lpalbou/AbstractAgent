@@ -49,6 +49,7 @@ from abstractruntime.core.models import Effect, EffectType, RunStatus  # noqa: E
 from abstractruntime.core.runtime import EffectOutcome  # noqa: E402
 from abstractruntime.core.spec import WorkflowSpec  # noqa: E402
 from abstractruntime.identity.entity_runtime import open_entity_runtime  # noqa: E402
+from abstractruntime.identity.lifecycle_fence import LifecycleFence  # noqa: E402
 from abstractruntime.identity.visit_workflow import (  # noqa: E402
     HARVEST_NODE,
     VISITOR_WAIT_KEY,
@@ -136,6 +137,9 @@ def _open(home_dir: Path, llm: _ScriptedLLM) -> Tuple[Any, WorkflowSpec]:
     ert = open_entity_runtime(
         home_dir,
         extra_handlers={EffectType.LLM_CALL: llm, EffectType.TOOL_CALLS: _scripted_tools},
+        # The home's own Stop fence, admitted at its current generation (each open is a
+        # fresh admission, as a restarted process would make).
+        fence=LifecycleFence.admit(home_dir),
     )
     return ert, _merged_workflow(ert.home)
 

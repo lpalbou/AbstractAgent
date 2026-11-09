@@ -21,6 +21,10 @@
   transcript, and one run-scoped `stayed_silent` ledger event ("stayed silent: the mentioned entities answer"; hook
   step `parse_silent`). A thinking model's reasoning is never shown in place of the answer it chose not to give.
   Without mentions an empty reply is retried as before. See [docs/hooks.md](docs/hooks.md).
+- **Tests open the entity home with its Stop fence**: AbstractRuntime made `open_entity_runtime(fence=)` required
+  (the Stop fence, 098cd4b), so the two visit tests that open a real home (`test_history_monster_clamp`,
+  `test_react_visit_merge`) failed with a missing argument. They admit the test home's fence
+  (`LifecycleFence.admit(home_dir)`), as AbstractRuntime's own tests do. Test-only; the runtime keeps no default.
 
 ## [0.6.0] - 2026-11-03
 

@@ -251,6 +251,7 @@ def test_poisoned_visit_transcript_recovers_on_the_next_turn(tmp_path: Path) -> 
     durable record keeps the full truth."""
     pytest.importorskip("abstractmemory")
     from abstractruntime.identity.entity_runtime import open_entity_runtime
+    from abstractruntime.identity.lifecycle_fence import LifecycleFence
     from abstractruntime.identity.visit_workflow import (
         HARVEST_NODE,
         VISITOR_WAIT_KEY,
@@ -271,6 +272,7 @@ def test_poisoned_visit_transcript_recovers_on_the_next_turn(tmp_path: Path) -> 
     ert = open_entity_runtime(
         home_dir,
         extra_handlers={EffectType.LLM_CALL: llm, EffectType.TOOL_CALLS: _poison_tools},
+        fence=LifecycleFence.admit(home_dir),  # the home's own Stop fence, admitted at its generation
     )
     try:
         react = create_react_workflow(
