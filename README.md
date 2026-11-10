@@ -90,14 +90,20 @@ Native Python hardware profile cascades are available for deployment manifests:
 AbstractCore and AbstractRuntime profiles; AbstractAgent itself remains
 provider/runtime agnostic.
 
-AbstractAgent 0.6.0 requires `abstractcore[tools]>=2.33.0` and
-`AbstractRuntime>=0.17.0` (the runtime release that reports a public update's
+AbstractAgent 0.6.1 requires `abstractcore[tools]>=2.33.0` and
+`AbstractRuntime>=0.19.0` (the runtime release that exports the default iteration
+budget, `DEFAULT_MAX_ITERATIONS`; the runtime also reports a public update's
 type in replay and interrupts, never fails, a run when its host stops; it also
 carries a public action explanation into tool approval waits and enforces conversational `ask_user`
 question policies, on top of the `SCHEDULE_RUN` effect behind the ReAct
 `schedule_run` tool, the 50k-token history window that ReAct applies when a host
 sets `_runtime.history_window_tokens`, live token streaming, turn grounding,
 in-flight cancellation and speculation inheritance).
+
+What's new in 0.6.1: every loop's default iteration budget is 50, read from AbstractRuntime; a
+delegated sub-agent is never wider than its parent (the parent's limit, and an entity run's operator ceiling,
+cap it); and when a person's message mentions entities, an empty ReAct reply lets them answer instead of being
+retried. See [`docs/hooks.md`](docs/hooks.md) and the [changelog](CHANGELOG.md).
 
 What's new in 0.6.0: public updates are typed by the model, `"kind": "progress"` (what it
 is doing) or `"finding"` (a fact or piece of evidence it established), so a client can list

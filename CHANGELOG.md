@@ -2,10 +2,17 @@
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-11-10
+
+- **Dependency floor**: AbstractRuntime 0.19.0 (was 0.17.0), in the base install and the `apple` and `gpu` extras.
+  AbstractRuntime 0.19.0 exports `DEFAULT_MAX_ITERATIONS`, which every loop now imports, and makes the entity home's
+  Stop fence a required argument (`open_entity_runtime(..., fence=)`). AbstractCore stays at
+  `abstractcore[tools]>=2.33.0`; AbstractRuntime 0.19.0 itself requires AbstractCore 2.35.0.
+
 - **Default iteration budget 50, read from the runtime** (operator 2026-11-08: "By default, set it to 50
   everywhere"): every no-value default in the ReAct, CodeAct and MemAct loops and agents (`ensure_*_vars`,
   `resolve_max_iterations`, the `max_iterations` parameters) now reads AbstractRuntime's `DEFAULT_MAX_ITERATIONS`
-  (50; was a copied 20). Needs the AbstractRuntime release that exports the name: the dependency floor rises with it.
+  (50; was a copied 20). Needs AbstractRuntime 0.19.0, which exports the name.
 - **A delegated sub-agent is never wider than its parent**: `delegate_agent` without a `max_iterations` argument
   used to give the child `max(parent, default)`, so a parent limited to 7 delegated a child of 50 (20 before the
   default moved). The child now runs with the parent's limit, in ReAct, CodeAct and MemAct. A `max_iterations`
@@ -21,10 +28,12 @@
   transcript, and one run-scoped `stayed_silent` ledger event ("stayed silent: the mentioned entities answer"; hook
   step `parse_silent`). A thinking model's reasoning is never shown in place of the answer it chose not to give.
   Without mentions an empty reply is retried as before. See [docs/hooks.md](docs/hooks.md).
-- **Tests open the entity home with its Stop fence**: AbstractRuntime made `open_entity_runtime(fence=)` required
-  (the Stop fence, 098cd4b), so the two visit tests that open a real home (`test_history_monster_clamp`,
+- **Tests open the entity home with its Stop fence**: AbstractRuntime 0.19.0 makes `open_entity_runtime(fence=)` required
+  (the Stop fence), so the two visit tests that open a real home (`test_history_monster_clamp`,
   `test_react_visit_merge`) failed with a missing argument. They admit the test home's fence
-  (`LifecycleFence.admit(home_dir)`), as AbstractRuntime's own tests do. Test-only; the runtime keeps no default.
+  (`LifecycleFence.admit(home_dir)`), as AbstractRuntime's own tests do, and open the home's memory with its task queue
+  (`MemorySystem(..., task_queue=True)`: AbstractMemory 0.5.0 refuses an unauthored birth on a home without one).
+  Test-only; the runtime keeps no default.
 
 ## [0.6.0] - 2026-11-03
 

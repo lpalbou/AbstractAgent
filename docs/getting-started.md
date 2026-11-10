@@ -33,7 +33,7 @@ From PyPI:
 pip install abstractagent
 ```
 
-This pulls in `abstractcore[tools]>=2.33.0` and `AbstractRuntime>=0.17.0`.
+This pulls in `abstractcore[tools]>=2.33.0` and `AbstractRuntime>=0.19.0`.
 Hardware profiles: `pip install "abstractagent[apple]"` or `pip install "abstractagent[gpu]"`.
 
 From source (development):

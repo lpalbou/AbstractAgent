@@ -17,7 +17,7 @@ Important notes (source-of-truth hints):
 - `src/abstractagent/adapters/generation_params.py` is the shared LLM param normalizer for temperature, seed, media policy, prompt-cache identity, streaming passthrough (`_runtime.stream`), Core `thinking` and `speculation` (MTP). Delegated children in ReAct, CodeAct and MemAct inherit `stream`, `speculation`, `thinking`, provider/model, sampling, `max_output_tokens`, `tool_prompt_examples` and `tool_policy` (see `docs/architecture.md`).
 - `src/abstractagent/adapters/loop_hooks.py` is the shared loop-hook layer (listen/steer/capture); see `docs/hooks.md`.
 - Docs entrypoint: `README.md` → `docs/getting-started.md` → `docs/README.md`
-- Version 0.6.0 requires `abstractcore[tools]>=2.33.0` (the command sandbox `execute_python` runs in) and `AbstractRuntime>=0.17.0` (`update_kind` in replay, host stops that interrupt rather than fail a run, approval waits carrying `public_action`, conversational `ASK_USER` question policies, and the `SCHEDULE_RUN` effect behind the ReAct `schedule_run` tool); extras: `apple`, `gpu`, `test`, `dev`.
+- Version 0.6.1 requires `abstractcore[tools]>=2.33.0` (the command sandbox `execute_python` runs in) and `AbstractRuntime>=0.19.0` (`DEFAULT_MAX_ITERATIONS`, the default iteration budget of 50 every loop reads; also `update_kind` in replay, host stops that interrupt rather than fail a run, approval waits carrying `public_action`, conversational `ASK_USER` question policies, and the `SCHEDULE_RUN` effect behind the ReAct `schedule_run` tool); extras: `apple`, `gpu`, `test`, `dev`.
 - The loops stamp the runtime turn-grounding envelope into the durable user turn once (`abstractruntime.turn_grounding`) and place the loop tail with `transcripts.place_loop_tail`, keeping prompts byte-prefix stable across iterations and turns.
 - MemAct is not re-exported at the package top-level; import from `abstractagent.agents.memact` (see `docs/api.md`).
 - After changes, run tests: `pytest -q` (`python -P -m pytest -q` from a folder with sibling checkouts)
@@ -101,7 +101,8 @@ Important notes (source-of-truth hints):
 - [Reasoning and thinking profiles](tests/test_reasoning_first_citizen_agent.py): parse reasoning parity; delegate substrate `thinking` in ReAct, CodeAct and MemAct
 - [ReAct context transcript](tests/test_react_loop_context_transcript_levels.py)
 - [ReAct max-iterations conclusion](tests/test_react_max_iterations_concludes.py)
-- [delegate_agent behavior](tests/test_react_delegate_agent_tool.py)
+- [delegate_agent behavior](tests/test_react_delegate_agent_tool.py): the child runs with at most the parent's budget; the operator ceiling is carried into it
+- [Mentions silence](tests/test_react_mentions_silence.py): with `_runtime.mentions`, an empty reply ends the turn with `stayed_silent`; without mentions the empty-reply retry is unchanged
 - [schedule_run behavior](tests/test_react_schedule_run_tool.py)
 - [Delegated stream inheritance](tests/test_agent_stream_inheritance.py): ReAct, CodeAct and MemAct children inherit `_runtime.stream` (True, False, unset)
 - [CodeAct logic](tests/test_codeact_logic.py)
