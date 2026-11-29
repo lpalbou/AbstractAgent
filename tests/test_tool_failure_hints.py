@@ -1,14 +1,21 @@
-"""First-failure diagnosis: explain the error, do not just report the repeat.
+"""A failed call's reply is the tool's reply. The loop adds nothing to it.
 
 Operator, 2026-08-21: "any hint/guidance must use the information available to
 give more specific / actionable hints … you must explain what was the problem
 so that the model can self correct … with the actual parameters used or
 defective. Normally we should never hit the exact 3 repeats."
 
-The live incident is the specification: twelve identical
-`open_attachment(artifact_id="a1", handle="attachment")` calls, twelve
-identical "no attachment matches" errors, and not one word back to the model
-about WHICH argument was wrong or what to run instead.
+Operator, 2026-11-17, after the first implementation was measured (44 notes in
+three days; 31 of the 34 about a failed shell command said "the same call is
+the right call" or "may be an invented value"): "never say something that
+generic to the llm. always build a dynamic and informative and accurate error
+response to the llm."
+
+A second version kept one exact fact and still misled on recorded runs (it
+flagged the path of a file that exists). The loop cannot know what a failure
+means or which argument it is about; the tool can, so the tool's reply stands
+alone. What the loop does know is its own act: when it refuses to run an
+identical call again it says so, quoting what that call returned.
 """
 
 from __future__ import annotations
@@ -19,11 +26,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from abstractagent.adapters.react_runtime import create_react_workflow
-from abstractagent.adapters.tool_failure_hints import (
-    classify_tool_error,
-    diagnose_tool_failure,
-    render_hint_block,
-)
+from abstractagent.adapters.tool_failure_hints import output_reads_as_error
 from abstractagent.logic.react import ReActLogic
 from abstractcore.tools import ToolDefinition
 from abstractruntime.core.models import Effect, EffectType, RunState, RunStatus
@@ -33,122 +36,15 @@ from abstractruntime.storage.in_memory import InMemoryLedgerStore, InMemoryRunSt
 pytestmark = pytest.mark.basic
 
 
-def test_error_families_are_recognised_from_real_framework_wording() -> None:
-    assert classify_tool_error("Error: no attachment matches handle 'x' in this session.") == "not_found"
-    assert classify_tool_error("Error: File '/tmp/x.png' does not exist") == "not_found"
-    assert classify_tool_error("ERROR: temporary backend timeout (503) - please retry.") == "transient"
-    assert classify_tool_error("Error: permission denied: outside the workspace") == "denied"
-    assert classify_tool_error("Error: end_line 0 is ambiguous; must be >= start_line") == "invalid_argument"
-    assert classify_tool_error("Error: multiple attachments match 'notes.txt'.") == "ambiguous"
-    # `edit_file`'s missing anchor is a not-found, and the not-found remedy
-    # (re-read the target, then build the call from what it contains) is the
-    # right one — so it deliberately does NOT fall to `conflict`.
-    assert classify_tool_error("Error: pattern not found in file") == "not_found"
-    assert classify_tool_error("Error: file already exists; refusing to overwrite") == "conflict"
-    assert classify_tool_error("") == "unknown"
-    assert classify_tool_error("something nobody has ever written") == "unknown"
+def test_a_result_that_announces_a_failure_is_read_as_one_whatever_its_flag() -> None:
+    assert output_reads_as_error("Error: File 'a.txt' does not exist")
+    assert output_reads_as_error("[read_file]: Error: nope")
+    assert output_reads_as_error("  Traceback (most recent call last):")
+    assert not output_reads_as_error("3 files found; no error")
+    assert not output_reads_as_error("") and not output_reads_as_error(None) and not output_reads_as_error({"error": "x"})
 
 
-def test_the_incident_call_is_diagnosed_by_its_actual_parameters() -> None:
-    d = diagnose_tool_failure(
-        name="open_attachment",
-        arguments={"artifact_id": "a1", "handle": "attachment", "start_line": 1, "end_line": 220},
-        error_text="Error: no attachment matches handle 'attachment' in this session.",
-        tool_specs=[
-            {"name": "read_file", "required_args": ["file_path"]},
-            {"name": "search_files", "required_args": ["pattern"]},
-        ],
-        available_tools=["open_attachment", "read_file", "search_files"],
-        transcript_text="the user asked which open-source models are best; web_search returned blog posts",
-    )
-    assert d is not None
-    text = d["text"]
-    # The failing call, verbatim, with the values that were actually sent.
-    assert "open_attachment(artifact_id='a1'" in text
-    # WHY — the fact nobody ever told the model.
-    assert "artifact_id='a1'" in text and "appears NOWHERE earlier in this conversation" in text
-    # WHAT TO DO — with real parameter names from the real toolset.
-    assert "read_file(file_path=...)" in text
-    assert "search_files(pattern=...)" in text
-
-
-def test_a_value_the_conversation_actually_supplied_is_never_called_invented() -> None:
-    """The check must not accuse the model of inventing an id it was given —
-    a false accusation is worse than silence."""
-    d = diagnose_tool_failure(
-        name="fetch_record",
-        arguments={"record_id": "REG-2026-0614"},
-        error_text="Error: record 'REG-2026-0614' not found in the registry.",
-        available_tools=["fetch_record"],
-        transcript_text="search_records returned: REG-2026-0614 — June outage, 4h",
-    )
-    assert d is not None
-    assert "appears NOWHERE" not in d["text"]
-    assert "does not exist here" in d["text"]
-
-
-def test_a_transient_failure_is_not_blamed_on_the_arguments() -> None:
-    d = diagnose_tool_failure(
-        name="spec_service",
-        arguments={"part_number": "widget-9000"},
-        error_text="ERROR: temporary backend timeout (503). The service is briefly unavailable - please retry.",
-        available_tools=["spec_service"],
-        transcript_text="widget-9000",
-    )
-    assert d is not None
-    assert d["class"] == "transient"
-    assert "SERVICE-side failure, not a problem with your arguments" in d["text"]
-    assert "no wait in it" in d["text"]
-
-
-def test_only_tools_this_run_actually_has_are_ever_suggested() -> None:
-    """Suggesting a tool the model cannot call is worse than suggesting none."""
-    d = diagnose_tool_failure(
-        name="open_attachment",
-        arguments={"artifact_id": "zz9"},
-        error_text="Error: no attachment matches handle 'zz9' in this session.",
-        available_tools=["open_attachment"],  # nothing else on the bench
-        transcript_text="unrelated",
-    )
-    assert d is not None
-    assert "Available here:" not in d["text"]
-    assert "read_file" not in d["text"]
-
-
-def test_nothing_to_say_returns_none_rather_than_padding() -> None:
-    assert (
-        diagnose_tool_failure(
-            name="weird_tool",
-            arguments={"x": 1},
-            error_text="glorp",
-            available_tools=["weird_tool"],
-            transcript_text="",
-        )
-        is None
-    )
-    assert render_hint_block([]) == ""
-
-
-def test_identical_failures_share_a_signature_and_different_ones_do_not() -> None:
-    common = dict(
-        name="fetch_record",
-        error_text="Error: record 'x' not found in the registry.",
-        available_tools=["fetch_record"],
-        transcript_text="",
-    )
-    a = diagnose_tool_failure(arguments={"record_id": "x"}, **common)
-    b = diagnose_tool_failure(arguments={"record_id": "x"}, **common)
-    c = diagnose_tool_failure(arguments={"record_id": "y"}, **common)
-    assert a and b and c
-    assert a["signature"] == b["signature"]
-    assert a["signature"] != c["signature"]
-
-
-# ---------------------------------------------------------------------------
-# Wiring: the diagnosis reaches the model on the FIRST failure
-# ---------------------------------------------------------------------------
-
-def _drive_failing_tool(llm_script: List[Dict[str, Any]], *, error: str) -> tuple:
+def _drive_failing_tool(llm_script: List[Dict[str, Any]], *, error: str, output: Any = "") -> tuple:
     payloads: List[Dict[str, Any]] = []
     events: List[tuple] = []
     call_n = {"n": 0}
@@ -171,7 +67,7 @@ def _drive_failing_tool(llm_script: List[Dict[str, Any]], *, error: str) -> tupl
                         "call_id": tc.get("call_id"),
                         "name": tc.get("name"),
                         "success": False,
-                        "output": "",
+                        "output": output,
                         "error": error,
                     }
                     for tc in (payload.get("tool_calls") or [])
@@ -212,27 +108,35 @@ def _drive_failing_tool(llm_script: List[Dict[str, Any]], *, error: str) -> tupl
     return events, payloads, rt.get_state(rid)
 
 
-def test_the_model_is_told_why_after_ONE_failure_not_after_three() -> None:
-    call = {"content": "Fetching.", "tool_calls": [{"name": "fetch_record", "arguments": {"record_id": "REG-JUNE"}, "call_id": "c1"}]}
-    final = {"content": "I could not find it.", "tool_calls": []}
-    events, payloads, state = _drive_failing_tool([call, final], error="Error: record 'REG-JUNE' not found in the registry.")
+def test_a_failed_call_is_answered_by_the_tool_and_by_nothing_else() -> None:
+    """The three false notes of 2026-11-17 and the misleading one that
+    replaced them, all silent: an id the model invented, a shell command, a
+    path it composed. The request after the failure holds the tool's reply
+    and the loop line; no note, no guidance message, no event."""
+    cases = [
+        ({"record_id": "REG-JUNE"}, "Error: record 'REG-JUNE' not found in the registry.", ""),
+        ({"record_id": "python3 - <<'EOF'\nx(timeout=60)\nEOF"}, "Command completed with non-zero exit code: 1",
+         {"rendered": "Command: python3 …\nReturn code: 1", "stderr_preview": "boom", "stderr_truncated": False}),
+        ({"record_id": "/Users/me/project/Cargo.toml"}, "Pattern not found in '/Users/me/project/Cargo.toml'", ""),
+    ]
+    for arguments, error, output in cases:
+        call = {"content": "Fetching.", "tool_calls": [{"name": "fetch_record", "arguments": arguments, "call_id": "c1"}]}
+        events, payloads, state = _drive_failing_tool([call, {"content": "I could not.", "tool_calls": []}], error=error, output=output)
+        messages = payloads[1]["messages"]
+        assert [m["role"] for m in messages][-3:] == ["assistant", "tool", "user"]
+        expected = output["rendered"] if isinstance(output, dict) else error
+        assert messages[-2]["content"] == f"[fetch_record]: Error: {expected}"
+        assert messages[-1]["content"].startswith("[loop] iteration 2 of")
+        wire = json.dumps(payloads[1])
+        for added in ("[note]", "[tool failure]", "Operator guidance", "the same call is the right call", "invented", "do instead"):
+            assert added not in wire, added
+        assert not [s for (s, _) in events if s.startswith("tool_failure_hint")]
+        assert (state.output or {}).get("outcome") == "final_answer"
 
-    hints = [d for (s, d) in events if s == "tool_failure_hint"]
-    assert len(hints) == 1, "the diagnosis must fire on the FIRST failure"
-    assert hints[0]["classes"] == ["not_found"]
-    # No stuck-streak was ever needed.
-    assert not [d for (s, d) in events if s == "stuck_streak"]
-    # And it reached the model on the very next call.
-    nxt = json.dumps(payloads[1])
-    assert "[tool failure]" in nxt
-    assert "fetch_record(record_id='REG-JUNE')" in nxt
-    assert "search_files(pattern=...)" in nxt
-    assert (state.output or {}).get("outcome") == "final_answer"
 
-
-def test_a_repeat_of_an_already_diagnosed_failure_trips_one_repeat_earlier() -> None:
-    """Failing repeats trip at 2, not 3: the model was already handed the
-    explanation, so a second identical batch is ignoring it, not lacking it."""
+def test_a_repeat_of_a_failed_call_trips_one_repeat_earlier() -> None:
+    """Failing repeats trip at 2, not 3: the tool has already said why it
+    failed, so a second identical batch is ignoring that, not lacking it."""
     call = {"content": "Fetching.", "tool_calls": [{"name": "fetch_record", "arguments": {"record_id": "REG-JUNE"}, "call_id": "c1"}]}
     final = {"content": "Giving up.", "tool_calls": []}
     events, _payloads, state = _drive_failing_tool([call, call, final], error="Error: record 'REG-JUNE' not found in the registry.")
@@ -242,3 +146,41 @@ def test_a_repeat_of_an_already_diagnosed_failure_trips_one_repeat_earlier() -> 
     assert streaks[0]["span"] == 2 and streaks[0]["failed"] is True
     assert streaks[0]["action"] == "nudged"
     assert (state.output or {}).get("outcome") == "final_answer"
+
+
+def test_a_failing_call_sent_again_is_answered_with_its_own_error_every_time() -> None:
+    """Run 4e6d5fef, 2026-11-17: one failing command, sent four times. The
+    first repeat got a warning the size of a file; the second got nothing,
+    so its prompt was the previous prompt and the third repeat was certain.
+    Each refused call is now answered, in place, with the error the tool
+    gave and a warning: first that the turn is ended if the response keeps
+    coming, then that the next one ends it."""
+
+    def call(n: int) -> Dict[str, Any]:
+        return {"content": "Fetching.", "tool_calls": [{"name": "fetch_record", "arguments": {"record_id": "REG-JUNE"}, "call_id": f"call_{n}"}]}
+
+    error = "Error: record 'REG-JUNE' not found in the registry."
+    events, payloads, state = _drive_failing_tool([call(1), call(2), call(3), call(4), {"content": "Giving up.", "tool_calls": []}], error=error)
+
+    assert [d["action"] for (s, d) in events if s == "stuck_streak"] == ["nudged", "repeat_after_nudge", "stopped"]
+    assert sum(1 for (s, _) in events if s == "act") == 1, "the failing call ran once"
+
+    def replies(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return [m for m in payload["messages"] if m.get("role") == "tool"]
+
+    # After the first repeat (the third request): the call and its refusal.
+    first = replies(payloads[2])[-1]
+    assert first["tool_call_id"] == "call_2"
+    assert first["content"].splitlines()[:2] == [
+        "[fetch_record]: Error: Not run: this is the same call you made in iteration 1, which failed.",
+        f"Its error was: {error}",
+    ]
+    assert "Do not repeat this response: if you keep sending it, this turn is ended and you will have to conclude with what you have." in first["content"]
+    # After the second repeat: a NEW request, with a new reply.
+    assert payloads[3]["messages"] != payloads[2]["messages"]
+    second = replies(payloads[3])[-1]
+    assert second["tool_call_id"] == "call_3"
+    assert "Last warning: if your next response repeats this one unchanged, this turn is ended and you will have to conclude with what you have." in second["content"]
+    # The stop comes only after both replies, and its record says it was warned.
+    forced = (state.output or {}).get("conclusion_forced")
+    assert isinstance(forced, dict) and forced.get("nudged") is True and forced.get("hits") == 3

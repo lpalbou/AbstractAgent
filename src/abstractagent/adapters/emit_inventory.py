@@ -105,16 +105,9 @@ REACT_STEPS = COMMON_STEPS | frozenset(
         # every detection of a consecutive-identical or A-B-A-B tool-batch
         # streak; payload {kind: repeat|oscillation, span, key, answered,
         # cycle, hits, action: nudged|repeat_after_nudge|stopped}. Only
-        # `stopped` ends the turn.
+        # `stopped` ends the turn; the two others each answer the refused
+        # batch in the transcript (2026-11-17).
         "stuck_streak",
-        # First-failure diagnosis (2026-08-21): a failed tool call was
-        # explained back to the model with its own arguments, the verbatim
-        # error, the likely cause and a concrete alternative — payload
-        # {count, classes, tools}. `tool_failure_hint_error` reports that the
-        # hint builder itself raised (the hint is skipped, the run continues;
-        # never silent).
-        "tool_failure_hint",
-        "tool_failure_hint_error",
         # Operator conclude (2026-08-21): `POST /commands {type:"conclude"}`
         # reached this run and the loop is going to its conclusion path
         # instead of spending another iteration — payload {cycle, has_note}.

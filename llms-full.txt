@@ -123,7 +123,7 @@ Important notes (source-of-truth hints):
 - [prompt-cache telemetry pins](tests/test_parse_prompt_cache_capture.py): additive `parse.prompt_cache` struct surfaced when the provider reports one, absent otherwise
 - [circling detector](tests/test_progress_detection.py): restatement runs detected, progress unflagged, oscillation via windowing, fences/markers excluded, short outputs transparent
 - [verifier execution preference](tests/test_verifier_execution_preference.py): executor-tag classification, prompt byte-identity without the tag, forced-probe execution end-to-end, review-budget bound (forced batches never re-arm; model activity still does)
-- [stuck-streak termination](tests/test_stuck_streak_termination.py): 3 identical batches / A-B-A-B oscillation force the named conclusion (0017 work half); interleaved work clean, knob disable, visit-lane chrome-free, turn fence
+- [stuck-streak termination](tests/test_stuck_streak_termination.py): 3 identical batches / A-B-A-B oscillation force the named conclusion (0017 work half); every refused batch is answered in the transcript from the facts of that call (the iteration it ran in, its quoted error), and the refusal before a stop says what ends the turn next (the pattern's next detection, or any new pattern once `stuck_nudge_max_per_turn` patterns are warned); interleaved work clean, knob disable, visit-lane chrome-free, turn fence
 - [visit-lane honesty pins](tests/test_c2447_visit_lane_honesty.py): 3-loop tail suppression, tools_ran capture, turn-fenced repeat guard, chrome-free conclusions, lane-honest guidance wrappers (task byte-identity + visit wrapper + metadata anchor)
 
 ## Optional

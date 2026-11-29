@@ -2,6 +2,63 @@
 
 ## [Unreleased]
 
+- **A refused repeat is answered in the transcript, from the facts of the call.** When the ReAct loop refuses
+  to run an identical batch again without ending the turn (the stuck-streak guard, or the side-effect repeat
+  guard), the proposal and one tool reply per named call join the transcript, so the next request always
+  differs from the previous one. The reply says which iteration the same call ran in ("Not run: this is the
+  same call you made in iteration 19, which failed."), quotes what it said then (its error; for a shell result
+  whose whole stderr is at hand, the last line of it; each only when it is one line of text of at most 400
+  characters, never cut; nothing is quoted if the verifier forced a call since that run), points at its result
+  above, and says what to do (for a call that ran: "It runs again after a different call. Make that call, or
+  answer with what you have.", and how to say that it is waiting on something external and stop). It states no
+  count. Previously the model was warned once per pattern through a guidance message, and later repeats were
+  refused without a reply. When a batch counts as a repeat, the `stuck_streak` event and its `action` values
+  are unchanged.
+  - The warning says what ends the turn next. First refusal of a pattern: "Do not repeat this response: if you
+    keep sending it, this turn is ended and you will have to conclude with what you have." Second: "Last
+    warning: if your next response repeats this one unchanged, this turn is ended… Later in this turn it can run
+    again after a different call, but it has no warning left: where you would be warned about it again, the turn
+    is ended instead." (a pattern's detections are counted for the whole turn, so the stop can come after other
+    calls). With an explicit `_runtime.stuck_streak_hard_threshold`, a refusal one batch short of it says "If
+    your next response repeats this one unchanged, this turn is ended…".
+  - `_runtime.stuck_nudge_max_per_turn` (default 3; 0 or a negative number disables it) is documented in
+    `docs/hooks.md`: a turn gives a first warning to that many distinct patterns and ends, with no reply, on the
+    first detection of any other one (for example the fourth of four unrelated calls that each fail once and are
+    each retried once). The refusal that gives the last first warning says so: "No other response will get a
+    first warning in this turn: if a different call is repeated, or two responses alternate, to the point of a
+    first warning, the turn is ended instead." Previously that stop came with no earlier notice.
+  - The counts start again when an `ask_user` question is answered or expires. A run whose allowed tools include
+    `ask_user` reads, after either of the two sentences above, "A question you put to the person, once answered
+    or expired, resets this."
+  - The side-effect guard never ends the turn, so its reply carries no warning. When the stuck-streak guard
+    would end the turn on the next identical response, the side-effect guard's reply says so ("This response
+    has had its last warning: if your next response repeats it unchanged, this turn is ended…", "This turn has
+    no first warning left: …", or "If your next response repeats this one unchanged, …").
+  - A refusal reply carries `metadata.success: false` and `metadata.executed: false`. The verifier's evidence
+    and the call ids a public update may cite leave it out.
+  - A detection no longer adds an `operator_guidance` message and no longer emits `inbox_drained` (hooks that
+    watched `message_drained` for it should watch `stuck_streak`, or `parse_repeat_tool_calls` for the
+    side-effect guard), except for a batch whose calls have no name: it has no reply slot, so its answer still
+    rides the guidance lane.
+  - Visit lane (`_runtime.suppress_loop_tail`): the batch's first reply reads "That attempt has already been
+    made, so it was not repeated. Try a different approach, or reply now with what you already have — in your
+    own words."; its other replies only the first sentence. It no longer claims "returned the same result".
+  - Cost: a refused proposal is recorded with its arguments, so a model that repeats a large call adds that
+    call to the conversation once per refusal (two by default before the stop; three for a side-effect call
+    that had succeeded, which its own guard refuses one repeat earlier).
+- **A failed call's reply is the tool's reply; the loop no longer adds a diagnosis.** The diagnosis ReAct
+  appended after a failed tool call (a cause and a fix chosen by matching patterns in the error text, sent as
+  an "[Operator guidance — this amends the task…]" message) is removed, because it could not be made accurate
+  for every tool. Nothing replaces it: what a failure means is the tool's to say. A repeat of a failed call is
+  still refused one repeat earlier than other repeats.
+  - **Removed hook events**: `tool_failure_hint` and `tool_failure_hint_error` are no longer emitted (a hook
+    registered for either is never called), and the `tool_hint_sigs` scratchpad key is gone.
+  - **Removed from `abstractagent.adapters.tool_failure_hints`**: `diagnose_tool_failure`,
+    `classify_tool_error`, `render_hint_block` and the error-class tables. The module keeps
+    `output_reads_as_error`.
+- **"The same call" means the same call**: the repeat guards compared only the first 25 items of a list
+  argument, so calls that differed later in a list were refused as repeats. Lists are now compared whole.
+
 ## [0.6.1] - 2026-11-10
 
 - **Dependency floor**: AbstractRuntime 0.19.0 (was 0.17.0), in the base install and the `apple` and `gpu` extras.

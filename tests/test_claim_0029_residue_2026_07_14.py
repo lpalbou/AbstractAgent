@@ -178,7 +178,7 @@ def _repeat_guard_scenario_vars() -> Dict[str, Any]:
             "max_iterations": 10,
             "cycles": [
                 # Cycle 1: actually executed, observations succeeded.
-                {"iteration": 1, "tool_calls": [dict(tool_call)], "observations": [{"name": "write_file", "success": True}]},
+                {"iteration": 1, "tool_calls": [dict(tool_call)], "observations": [{"call_id": "c1", "name": "write_file", "success": True}]},
                 # Cycle 2: guard skipped it — proposed batch, NO observations.
                 {"iteration": 2, "tool_calls": [dict(tool_call)], "repeat_skipped": True},
                 # Cycle 3 (current): the model repeats the identical batch again.
@@ -191,16 +191,17 @@ def _repeat_guard_scenario_vars() -> Dict[str, Any]:
     }
 
 
-def test_third_identical_proposal_escalates_to_the_loud_stuck_nudge() -> None:
+def test_third_identical_proposal_is_refused_and_answered_by_the_stuck_guard() -> None:
     """COMPOSITION UPDATE (0017 work half 2026-07-21; nudge-then-stop
-    2026-08-21): this scenario — an executed batch, a guard-skipped identical
-    proposal (soft nudge delivered), and a THIRD identical proposal — is
-    caught by the stuck-streak layer, which escalates from the guard's one
-    line to the LOUD nudge (batch + count + observations + consequence) and
-    keeps the turn. Termination is no longer instant: it waits for the model
-    to ignore this one too (span 5, `stuck_streak_hard_threshold`). The old
-    endless skip/nudge alternation was the 0017 defect in side-effect
-    clothing, and it is still closed — the batch is not executed."""
+    2026-08-21; answered in place 2026-11-17): this scenario — an executed
+    batch, a guard-skipped identical proposal, and a THIRD identical proposal
+    — is caught by the stuck-streak layer, which answers the call (not run,
+    where its earlier result is, what follows if it keeps coming) and keeps
+    the turn. Termination is no longer
+    instant: it waits for the model to ignore this one too (third detection,
+    `stuck_streak_hard_threshold`). The old endless skip/nudge alternation
+    was the 0017 defect in side-effect clothing, and it is still closed — the
+    batch is not executed."""
     from abstractagent.adapters.react_runtime import create_react_workflow
     from abstractagent.logic.react import ReActLogic
 
@@ -215,9 +216,13 @@ def test_third_identical_proposal_escalates_to_the_loud_stuck_nudge() -> None:
     assert streaks and streaks[0].get("action") == "nudged", "streak verdict must be loud"
     # The batch is recorded but NOT executed.
     assert run.vars["_temp"].get("pending_tool_calls") == []
-    inbox = "\n".join(str(m.get("content") or "") for m in run.vars["_runtime"].get("inbox") or [])
-    assert "[loop guard] You are stuck" in inbox
-    assert "write_file" in inbox
+    # And it is ANSWERED where the model reads its results (2026-11-17): the
+    # proposal and its reply join the transcript; nothing rides the inbox.
+    assert not run.vars["_runtime"].get("inbox")
+    proposal, reply = run.vars["context"]["messages"][-2:]
+    assert proposal["role"] == "assistant" and proposal["tool_calls"][0]["id"] == "c1"
+    assert reply["role"] == "tool" and reply["metadata"]["call_id"] == "c1"
+    assert reply["content"].startswith("[write_file]: Error: Not run: this is the same call you made earlier in this turn. Its result is the reply to that call, above.")
 
 
 def test_repeat_guard_scans_past_skipped_cycles() -> None:
@@ -244,6 +249,14 @@ def test_repeat_guard_scans_past_skipped_cycles() -> None:
     assert [s for s, _ in steps if s == "parse_repeat_tool_calls"], "guard disengaged against a skipped cycle"
     # And the current cycle is now itself marked as skipped.
     assert run.vars["scratchpad"]["cycles"][-1].get("repeat_skipped") is True
+    # This guard answers the call too (2026-11-17), with no warning: it
+    # refuses to repeat a side effect, it never ends the turn.
+    assert not run.vars["_runtime"].get("inbox")
+    proposal, reply = run.vars["context"]["messages"][-2:]
+    assert proposal["role"] == "assistant" and proposal["tool_calls"][0]["id"] == "c1"
+    assert reply["role"] == "tool" and reply["metadata"]["call_id"] == "c1"
+    assert reply["content"].startswith("[write_file]: Error: Not run: this is the same call you made earlier in this turn. Its result is the reply to that call, above.")
+    assert "this turn is ended" not in reply["content"]
 
 
 def test_hook_steering_discarded_on_failed_and_cancelled_runs() -> None:

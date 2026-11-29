@@ -96,7 +96,7 @@ Highlights (code reality):
 - Tool calls are parsed **only** from `response["tool_calls"]` (`ReActLogic.parse_response`); there is no parse-from-text fallback.
 - The ReAct loop trace is stored under `scratchpad["cycles"]` (each cycle records `thought`, `tool_calls`, `observations`).
 - Tool allowlists are computed/stored under `_runtime.allowed_tools`, and `TOOL_CALLS` effects include `allowed_tools` in payload.
-- The adapter has a loop guard that can skip repeating identical **side-effect** tool calls (write/edit/execute) after a success.
+- The adapter has a loop guard that can skip repeating identical **side-effect** tool calls (write/edit/execute) after a success. A batch a guard refuses without ending the turn is still answered: the proposal and one tool reply per named call ("Not run: this is the same call you made in iteration N…") join `context.messages` (a batch whose calls have no name is answered through the guidance lane), so the next request is never the previous one again. The reply's warning says what ends the turn next; a failed call's own reply is the tool's, with nothing added by the loop (see [hooks.md](hooks.md)).
 - `review_mode` (default on) routes a final answer through `maybe_review` → `review` → `review_parse`; a failed verifier call accepts the held answer with a `#FALLBACK` marker.
 
 ### Delegated sub-agents (`delegate_agent`)
