@@ -90,7 +90,7 @@ Native Python hardware profile cascades are available for deployment manifests:
 AbstractCore and AbstractRuntime profiles; AbstractAgent itself remains
 provider/runtime agnostic.
 
-AbstractAgent 0.6.1 requires `abstractcore[tools]>=2.33.0` and
+AbstractAgent 0.7.0 requires `abstractcore[tools]>=2.33.0` and
 `AbstractRuntime>=0.19.0` (the runtime release that exports the default iteration
 budget, `DEFAULT_MAX_ITERATIONS`; the runtime also reports a public update's
 type in replay and interrupts, never fails, a run when its host stops; it also
@@ -99,6 +99,13 @@ question policies, on top of the `SCHEDULE_RUN` effect behind the ReAct
 `schedule_run` tool, the 50k-token history window that ReAct applies when a host
 sets `_runtime.history_window_tokens`, live token streaming, turn grounding,
 in-flight cancellation and speculation inheritance).
+
+What's new in 0.7.0: when the model sends again a call that has just failed, ReAct does not run it a second
+time and answers with what happened the first time (the iteration it ran in, its error, the last line of its
+stderr); that reply says what ends the turn next; and the note the loop added after a failed call is removed,
+so the model reads the tool's own error. The hook events `tool_failure_hint` and `tool_failure_hint_error` are
+removed: listen to `tool_executed` (read `success`) and `stuck_streak` instead. See
+[`docs/hooks.md`](docs/hooks.md) and the [changelog](CHANGELOG.md).
 
 What's new in 0.6.1: every loop's default iteration budget is 50, read from AbstractRuntime; a
 delegated sub-agent is never wider than its parent (the parent's limit, and an entity run's operator ceiling,
