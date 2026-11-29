@@ -214,10 +214,13 @@ running deliberate watch loops own `_runtime.stuck_streak_threshold`.
 What a failure means, and which argument it is about, only the tool knows, so
 the model reads the tool's own error and no diagnosis from the loop. What the
 loop does say is what it did itself: when it refuses to run an identical call
-again it says so and quotes what that call returned (below). Upgrading from
-0.6.1: the `tool_failure_hint` and `tool_failure_hint_error` events and the
-`tool_hint_sigs` scratchpad key are removed, so a hook registered for either
-event is never called.
+again it says so and quotes what that call returned (below).
+
+Removed in 0.7.0: the `tool_failure_hint` and `tool_failure_hint_error` events
+and the `tool_hint_sigs` scratchpad key. A hook registered for either event is
+never called. To see failed calls, listen to `tool_executed` and read
+`success`; to see a refused repeat, listen to `stuck_streak` and
+`parse_repeat_tool_calls` (below).
 
 **Read orchestration is ADVICE, and never costs the model its data.**
 When a batch walks one file in narrow adjacent slices, or

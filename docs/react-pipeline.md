@@ -123,6 +123,8 @@ Implemented in `act_node`:
 
 Loop guard:
 - For side-effect tools (`write_file`, `edit_file`, `execute_command`), the adapter can detect and skip repeating identical tool calls after a success (see `parse_node`).
+- The stuck-streak guard refuses, by default, a batch sent twice in a row when every call failed, a batch sent three times in a row with the same results, and two batches that alternate A-B-A-B. It ends the turn on a pattern's third detection.
+- A refused batch is answered, not dropped: the proposal and one `role="tool"` reply per named call join `context.messages` ("Not run: this is the same call you made in iteration N…", with the earlier error quoted for a failed call), and the reply says what ends the turn next. The texts, the `_runtime.stuck_*` settings and the events are in [`docs/hooks.md`](hooks.md).
 
 ### 4) Observe (tool results → transcript + scratchpad)
 
