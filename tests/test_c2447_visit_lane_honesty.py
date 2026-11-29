@@ -246,8 +246,18 @@ def _drive_with_seed(seed_scratchpad: Dict[str, Any]) -> Tuple[List[str], RunSta
 def test_repeat_guard_judges_within_the_run_without_a_fence() -> None:
     """Control (existing behavior pinned): with NO turn fence, an identical
     side-effect batch later in the run is repeat-skipped."""
-    steps, _ = _drive_with_seed({"cycles": [_prior_turn_cycle()], "iteration": 1})
+    steps, state = _drive_with_seed({"cycles": [_prior_turn_cycle()], "iteration": 1})
     assert "parse_repeat_tool_calls" in steps
+    assert "observe" not in steps, "the repeated side effect must not run"
+    # The refused call is answered in the transcript (2026-11-17), not through
+    # a guidance message dressed as the operator's words.
+    messages = state.vars["context"]["messages"]
+    proposal, reply = [m for m in messages if m.get("role") in ("assistant", "tool")][:2]
+    assert proposal["role"] == "assistant" and proposal.get("tool_calls")
+    assert reply["role"] == "tool" and reply["metadata"]["call_id"] == proposal["tool_calls"][0]["id"]
+    assert reply["content"].startswith("[write_file]: Error: Not run: this is the same call you made in iteration 1. Its result is the reply to that call, above.")
+    assert "this turn is ended" not in reply["content"], "this guard never ends the turn, so it never says it will"
+    assert not [m for m in messages if (m.get("metadata") or {}).get("kind") == "operator_guidance"]
 
 
 def test_turn_fence_stops_the_repeat_guard_at_the_turn_boundary() -> None:

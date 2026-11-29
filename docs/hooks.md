@@ -210,16 +210,14 @@ same args, three consecutive) trips the 0017 stuck-streak guard like any
 other repeated batch — interleaved distinct work never counts, and hosts
 running deliberate watch loops own `_runtime.stuck_streak_threshold`.
 
-**Tool failures are explained back to the model on the FIRST one.**
-When a call fails, `observe` is followed by
-`tool_failure_hint` (`{count, classes, tools}`) and the loop's inbox carries a
-diagnosis built only from information the run already holds: the call's own
-arguments, the verbatim error, the classified cause, and a concrete
-alternative drawn from THIS run's toolset. One diagnosis per distinct
-(tool, error-class, arguments) signature per turn; a repeat of an
-already-diagnosed failure is counted back to the model rather than restated.
-`tool_failure_hint_error` fires if the hint builder itself raises — the hint
-is skipped and the run continues, never silently.
+**A failed call's reply is the tool's reply; the loop adds nothing to it.**
+What a failure means, and which argument it is about, only the tool knows, so
+the model reads the tool's own error and no diagnosis from the loop. What the
+loop does say is what it did itself: when it refuses to run an identical call
+again it says so and quotes what that call returned (below). Upgrading from
+0.6.1: the `tool_failure_hint` and `tool_failure_hint_error` events and the
+`tool_hint_sigs` scratchpad key are removed, so a hook registered for either
+event is never called.
 
 **Read orchestration is ADVICE, and never costs the model its data.**
 When a batch walks one file in narrow adjacent slices, or
@@ -272,11 +270,103 @@ of any other shape raises.
 
 The stuck-streak guard sits BEHIND that: it fires on every
 detection with `action: nudged | repeat_after_nudge | stopped`, and only
-`stopped` ends the turn. A repeat whose answers all FAILED trips at 2
-identical batches (the model has already been given a diagnosis and ignored
-it); any other repeat trips at `_runtime.stuck_streak_threshold` (default 3).
-A repeat whose answers CHANGE is not a streak at all — a poll reporting
-10%, then 45%, then 80% is progress, not a loop.
+`stopped` ends the turn. On the two others the batch is not run and the model
+is answered in the transcript: the proposal is recorded and each named call
+gets a tool reply (`metadata.success: false`, `metadata.executed: false`)
+saying it was not run. For a repeat that ran before, the reply names the
+iteration that call ran in ("Not run: this is the same call you made in
+iteration 19, which failed.") and, when it failed, quotes its error and the
+last line of its stderr (each only when it is one line of text of at most 400
+characters, never cut; the stderr line only when the whole stream is at hand:
+`stderr`, or `stderr_preview` with `stderr_truncated: false`), then points at
+its result above. If the verifier forced a call since that run, nothing is
+quoted: the earlier result may be out of date. The batch's first reply adds
+what to do and a warning. For a call that ran: "It runs again after a
+different call. Make that call, or answer with what you have.", then how to
+say that it is waiting on something external and stop. Otherwise: "Make a
+different call, or answer with what you have." No count is stated.
+
+What ends the turn, and what the warning says before it does:
+
+- **A pattern's third detection.** Detections are counted per pattern (one
+  repeated batch, or one alternating pair) for the whole turn, and calls made
+  in between do not reset the count. The first refusal says "Do not repeat
+  this response: if you keep sending it, this turn is ended and you will have
+  to conclude with what you have." The second says "Last warning: if your
+  next response repeats this one unchanged, this turn is ended and you will
+  have to conclude with what you have. Later in this turn it can run again
+  after a different call, but it has no warning left: where you would be
+  warned about it again, the turn is ended instead." (for an alternation:
+  "goes back to the other one, unchanged" and "the two can run again after a
+  different call, but this alternation has no warning left").
+- **`_runtime.stuck_streak_hard_threshold`** (absent by default). A positive
+  number N (1 is read as 2) ends the turn when the unbroken run of the pattern
+  reaches N batches or the pattern has been detected N times, whichever comes
+  first. A refusal one batch short of N, with detections to spare, says
+  "If your next response repeats this one unchanged, this turn is ended…"; it
+  is not called the last warning, because after another call the same pattern
+  is warned again. One detection short of N it is the last warning above. 0
+  or a negative number never ends the turn: every detection is refused and
+  answered, with no warning.
+- **`_runtime.stuck_nudge_max_per_turn`** (default 3; 0 or a negative number
+  disables it). A turn gives a first warning to that many distinct patterns.
+  Once it has, the first detection of any other pattern ends the turn, with
+  no reply (`stuck_streak` with `action: stopped`, `nudged: false`). A retry
+  whose arguments changed is a new pattern, and so is each of several
+  unrelated calls that fail once and are retried once: with the default, the
+  fourth one ends the turn. The stuck-streak refusal that gives the last
+  first warning says, after its own warning, "No other response will get a
+  first warning in this turn: if a different call is repeated, or two
+  responses alternate, to the point of a first warning, the turn is ended
+  instead." So does every later stuck-streak refusal, until the counts start
+  again (below). A host whose turns legitimately retry many different calls
+  raises the cap or disables it.
+
+The warning, the sentence about first warnings and the sentence about a
+question (below) are said once per refused batch, on its first reply.
+
+The per-pattern counts and the cap start again at a turn boundary: the visit
+composition boundary (`reset_react_turn`) and the answer or expiry of an
+`ask_user` question. A run whose allowed tools include `ask_user` is told:
+the last warning and the sentence about first warnings are followed by "A
+question you put to the person, once answered or expired, resets this." A run
+that cannot ask is not told.
+
+In the visit lane (`_runtime.suppress_loop_tail`) the batch's first reply is
+"That attempt has already been made, so it was not repeated. Try a different
+approach, or reply now with what you already have — in your own words." and
+its other replies only the first sentence. That lane carries no warning: the
+same rules end the turn there without one.
+
+The side-effect repeat guard (`parse_repeat_tool_calls`) answers the same way
+as the stuck-streak guard, without the warning: it never ends the turn, and
+its refusals are not counted as detections. One case adds a sentence. When the
+stuck-streak guard would end the turn on the next identical response, the
+side-effect guard's refusal is the last thing the model reads before the stop,
+so its first reply says which of the three it is: "This response has had its
+last warning: if your next response repeats it unchanged, this turn is ended
+and you will have to conclude with what you have." (the pattern's detection
+count), "This turn has no first warning left: if your next response repeats
+this one unchanged, this turn is ended…" (the cap), or "If your next response
+repeats this one unchanged, this turn is ended…" (the run limit of
+`stuck_streak_hard_threshold`).
+
+A refusal is the loop's words, not a tool output: the verifier's evidence and
+the call ids a public update may cite leave it out (a tool's own failed result
+stays in both). Because the answer is a tool reply, a detection produces no
+`operator_guidance` message and no `inbox_drained` event; the one exception is
+a batch whose calls have no name, which has no reply slot and is answered
+through the guidance lane. The batch that ENDS the turn does not join the
+transcript and gets no reply: the conclusion prompt comes next.
+
+When a batch counts as a repeat: a repeat whose answers all FAILED trips at 2
+identical batches (the tool has already said why it failed); any other repeat
+trips at `_runtime.stuck_streak_threshold` (default 3). For a repeat the
+answers are compared too: if two batches of the unbroken run returned
+different results, it is not a streak (a poll reporting 10%, then 45%, then
+80% is progress, not a loop). An alternation is judged on the calls alone:
+A-B-A-B is refused whatever the calls returned, so a check/wait/check/wait
+poll is an alternation even when the status changes every time.
 
 Budget exhaustion emits exactly ONCE per turn: ReAct's
 conclusion node announces `max_iterations_reached` at first entry (before the

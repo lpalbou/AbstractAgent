@@ -19,7 +19,7 @@ import hashlib
 import json
 import re
 from copy import deepcopy
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from abstractcore.tools import ToolCall
 from abstractruntime import Effect, EffectType, RunState, StepPlan, WorkflowSpec
@@ -59,7 +59,7 @@ from .media import (
     media_item_key,
     merge_media_lists,
 )
-from .tool_failure_hints import diagnose_tool_failure, output_reads_as_error, render_hint_block
+from .tool_failure_hints import output_reads_as_error
 from .read_orchestration import (
     advance_last_successful_read_batch,
     detect_nearby_same_file_staircase,
@@ -298,7 +298,9 @@ def _tool_call_fingerprint(name: str, args: Any) -> str:
                 return v
             return {"_type": "str", "len": len(v), "sha256": _hash_str(v)[:16]}
         if isinstance(v, list):
-            return [_canon(x) for x in v[:25]]
+            # Whole, not the first items: two calls that differ only late in a
+            # list are different calls, and the guards refuse on this identity.
+            return [_canon(x) for x in v]
         if isinstance(v, dict):
             out: Dict[str, Any] = {}
             for k in sorted(v.keys(), key=lambda x: str(x)):
@@ -350,38 +352,6 @@ def _public_action_for_batch(run: RunState, batch: List[Dict[str, Any]]) -> Opti
         return None
     return {"text": update["text"], "update_id": update["id"], "run_id": run.run_id,
             "iteration": update["iteration"], "call_ids": ids}
-
-
-def _evidence_text(context: Any, *, max_chars: int = 200_000) -> str:
-    """What the ENVIRONMENT has told this run so far — user messages, tool
-    outputs, system messages. Assistant turns are excluded on purpose: a value
-    the model minted and then echoed in its own text is not evidence that the
-    value exists, and treating it as such is exactly how `artifact_id="a1"`
-    survived twelve calls without anyone noticing it came from nowhere.
-    """
-    msgs = context.get("messages") if isinstance(context, dict) else None
-    if not isinstance(msgs, list):
-        return ""
-    parts: list[str] = []
-    for m in msgs[-80:]:
-        if not isinstance(m, dict):
-            continue
-        if str(m.get("role") or "").strip().lower() == "assistant":
-            continue
-        c = m.get("content")
-        if isinstance(c, str) and c.strip():
-            parts.append(c)
-    joined = "\n".join(parts)
-    return joined[-max_chars:] if len(joined) > max_chars else joined
-
-
-def _tool_names_of(logic_obj: Any) -> list:
-    names: list = []
-    for t in getattr(logic_obj, "tools", None) or []:
-        n = t.get("name") if isinstance(t, dict) else getattr(t, "name", None)
-        if n:
-            names.append(str(n))
-    return names
 
 
 def _observation_fingerprint(cycle: Any) -> Optional[str]:
@@ -593,22 +563,21 @@ def _observations_all_failed(cycle: Any) -> Optional[bool]:
             body = o.get("output")
             if not isinstance(body, str):
                 body = str(o.get("rendered") or "")
-            # Same rule as the diagnosis lane: an error sentence in the body
-            # is a failure even when the transport flag says otherwise.
+            # An error sentence in the body is a failure even when the
+            # transport flag says otherwise (`output_reads_as_error`).
             if not output_reads_as_error(body):
                 return False
     return True if seen else None
 
 
 def _streak_key(kind: str, fp_groups: Any) -> str:
-    """Stable identity for one stuck pattern (0017 nudge half).
+    """Stable identity for one stuck pattern (0017).
 
-    The nudge fires ONCE per distinct pattern, not once per cycle: a model
-    that changes strategy and then gets stuck a DIFFERENT way earns a second
-    nudge, while a model that ignores the first one is not spammed with
-    copies of it. For an oscillation the identity is the unordered PAIR — the
-    "current" batch alternates every cycle, so keying on it alone would nudge
-    twice for one loop.
+    Detections are counted PER PATTERN: a model that changes strategy and then
+    gets stuck a DIFFERENT way starts a new count, while one that keeps
+    sending the same pattern runs its count up to the stop. For an oscillation
+    the identity is the unordered PAIR — the "current" batch alternates every
+    cycle, so keying on it alone would count one loop as two patterns.
     """
     try:
         raw = str(kind) + "|" + "|".join(",".join(map(str, g)) for g in fp_groups)
@@ -644,10 +613,10 @@ def _repeat_streak_verdict(
 
     Returns None, or {"kind": "repeat"|"oscillation", "span": N, "key": K}
     where span is the ACTUAL number of trailing tool-cycles in the pattern
-    (>= threshold, not clamped to it — the nudge/hard-stop escalation below
-    needs to know how far past the trigger the loop has gone) and key is a
-    stable identity for the pattern, so the same loop is nudged once rather
-    than once per cycle.
+    (>= threshold, not clamped to it — the escalation in parse_node needs to
+    know how far past the trigger the loop has gone; it stops growing at the
+    scan depth, where it is a floor rather than a count) and key is a stable
+    identity for the pattern, so its detections can be counted.
     """
     if threshold < 2 or not isinstance(cycles, list):
         return None
@@ -707,11 +676,10 @@ def _repeat_streak_verdict(
             "kind": "repeat",
             "span": run,
             "key": _streak_key("repeat", [current]),
-            # Did the identical batch ever come back with anything? A streak
-            # of refused proposals has no answer to echo in the nudge.
+            # Did the identical batch ever come back with anything, or is
+            # this a streak of refused proposals only?
             "answered": seen_obs is not None,
-            # Every answer was an ERROR. The model has already been handed a
-            # diagnosis of that error (observe_node's first-failure hint), so
+            # Every answer was an ERROR. The tool has already said why, so
             # this streak trips one repeat earlier than an ambiguous one.
             "failed": bool(all_failed),
         }
@@ -730,195 +698,271 @@ def _repeat_streak_verdict(
     return None
 
 
-def _stuck_recent_tool_cycles(cycles: Any, *, turn_fence: int, count: int) -> list:
-    """The trailing tool-PROPOSING cycles of this turn, newest first."""
-    out: list = []
-    if not isinstance(cycles, list) or count <= 0:
-        return out
-    fence = max(0, turn_fence)
-    for idx in range(len(cycles) - 1, fence - 1, -1):
-        c = cycles[idx]
-        if not isinstance(c, dict):
-            continue
-        tcs = c.get("tool_calls")
-        if not isinstance(tcs, list) or not tcs:
-            continue
-        out.append(c)
-        if len(out) >= count:
-            break
-    return out
+def _is_refusal(message: Any) -> bool:
+    """A `tool` message that answers a call the loop did NOT run (`_refuse_batch`).
 
-
-def _stuck_nudge_message(
-    cycles: Any,
-    *,
-    verdict: Dict[str, Any],
-    turn_fence: int,
-    remaining: Optional[int],
-    suppressed: bool = False,
-    tool_specs: Any = None,
-    available_tools: Any = (),
-    evidence_text: str = "",
-) -> str:
-    """Tell the model it is looping WHILE it can still act on that (0017 nudge half).
-
-    The pre-2026-08-21 behaviour terminated the turn on the first detection, so
-    the only place the loop was ever named to the model was the conclusion
-    prompt — after its last chance to change course. This message carries the
-    three facts it cannot see for itself: the batch it keeps proposing, how
-    many times, and what that batch RETURNED each time (the observation text
-    was never summarised back at it), plus the consequence of ignoring this.
+    It is the loop's own words, not a tool's output: readers that collect
+    what tools RETURNED (the verifier's evidence, the call ids a public update
+    may cite) skip it.
     """
-    kind = str(verdict.get("kind") or "repeat")
-    span = int(verdict.get("span") or 0)
-    recent = _stuck_recent_tool_cycles(cycles, turn_fence=turn_fence, count=max(2, span))
+    metadata = message.get("metadata") if isinstance(message, dict) else None
+    return isinstance(metadata, dict) and metadata.get("executed") is False
 
+
+def _earlier_run(cycles: Any, *, turn_fence: int) -> Tuple[Optional[int], List[Optional[Dict[str, Any]]]]:
+    """The last time the CURRENT batch actually ran in this turn: the
+    iteration it ran in, and what each of its calls returned then, in call
+    order. `(None, [None, ...])` when it never ran, or when the verifier ran
+    something since and the earlier result may be out of date.
+
+    The current batch is the last cycle's. A refused cycle has no
+    observations, so the scan walks past it to the newest one that executed.
+    Like the verdict it serves, it reads whatever the scratchpad holds without
+    raising: a guard must not be what ends a run.
+    """
+
+    def calls_of(cycle: Any) -> List[Dict[str, Any]]:
+        tcs = cycle.get("tool_calls") if isinstance(cycle, dict) else None
+        return [tc for tc in tcs if isinstance(tc, dict)] if isinstance(tcs, list) else []
+
+    if not isinstance(cycles, list) or not cycles:
+        return None, []
+    calls = calls_of(cycles[-1])
+    current = [_tool_call_fingerprint(tc.get("name", ""), tc.get("arguments")) for tc in calls]
+    for idx in range(len(cycles) - 2, max(0, turn_fence) - 1, -1):
+        earlier = calls_of(cycles[idx])
+        obs = cycles[idx].get("observations") if isinstance(cycles[idx], dict) else None
+        answers = [o for o in obs if isinstance(o, dict)] if isinstance(obs, list) else []
+        if not answers:
+            continue
+        if not earlier:
+            # Results on a cycle that proposed no call are the VERIFIER's
+            # forced calls (review_parse). They may be a newer run of this
+            # very call, with another outcome, and nothing here says which
+            # call they answer: an older run is then not quoted as "what it
+            # returned" (review 2026-11-17: a failure was quoted after the
+            # verifier had re-run the call successfully).
+            return None, [None] * len(calls)
+        if [_tool_call_fingerprint(tc.get("name", ""), tc.get("arguments")) for tc in earlier] != current:
+            continue
+        iteration = cycles[idx].get("i")
+        iteration = iteration if isinstance(iteration, int) and not isinstance(iteration, bool) else None
+        if len(answers) == len(earlier):
+            # One answer per call: they are recorded in call order, which holds
+            # even when a provider reused an id inside the batch.
+            return iteration, answers
+        # Ids as text: a guard must not raise on an id it cannot hash.
+        by_call_id = {str(o.get("call_id")): o for o in answers}
+        return iteration, [by_call_id.get(str(tc.get("call_id"))) for tc in earlier]
+    return None, [None] * len(calls)
+
+
+# A refusal quotes a line of the earlier result only when it is short. A longer
+# one is already in the conversation, in full, and is pointed at instead:
+# whole or not at all, never cut.
+_QUOTABLE_LINE_CHARS = 400
+
+
+def _quotable(text: Any) -> str:
+    """`text` when it is one short line of text, else ""."""
+    if not isinstance(text, str):
+        return ""
+    line = text.strip()
+    return line if line and "\n" not in line and len(line) <= _QUOTABLE_LINE_CHARS else ""
+
+
+def _whole_stderr(output: Any) -> str:
+    """The complete stderr of a shell tool's result, or "" when it is not at hand.
+
+    Two shapes carry it. In process the result has `stderr`. Behind a Runtime
+    with an artifact store (the gateway) evidence capture moves the stream to
+    an artifact and leaves `stderr_preview` + `stderr_truncated`: the preview
+    is the whole stream exactly when `stderr_truncated` is False. A truncated
+    preview is not read: its last line may be a marker, not the program's.
+    """
+    if not isinstance(output, dict):
+        return ""
+    if isinstance(output.get("stderr"), str):
+        return output["stderr"]
+    if output.get("stderr_truncated") is False and isinstance(output.get("stderr_preview"), str):
+        return output["stderr_preview"]
+    return ""
+
+
+def _earlier_failure(previous: Dict[str, Any]) -> List[str]:
+    """What a failed earlier run of this call SAID, quoted: its error, and —
+    for a result that reports a stderr (the shell tools) — the last line
+    written there, which is where a program states why it stopped.
+
+    Quotes, with what they are quotes of. Nothing here says what the failure
+    means; choosing the last line is a position, not an interpretation. The
+    error is not called the tool's: a call the host refused has one too.
+    """
+    said: List[str] = []
+    error = _quotable(previous.get("error"))
+    if error:
+        said.append(f"Its error was: {error}")
+    stderr = _whole_stderr(previous.get("output")).strip()
+    if stderr:
+        last = _quotable(stderr.splitlines()[-1])
+        if last and last != error:
+            said.append(f"Its stderr ended with: {last}")
+    return said
+
+
+def _refusal_reply(
+    *,
+    kind: str,
+    previous: Optional[Dict[str, Any]],
+    ran_in: Optional[int],
+    remaining: Optional[int],
+    pattern_spent: bool = False,
+    turn_spent: bool = False,
+    next_repeat_ends: Optional[str] = None,
+    can_ask: bool = False,
+    first: bool = True,
+    suppressed: bool = False,
+) -> str:
+    """The answer a refused call gets, in the place the model reads its result.
+
+    `previous`: what this call returned when the same batch last ran (None =
+    it never ran); `ran_in`: the iteration of that run (None = not known).
+    `remaining`: how many more identical responses in a row until the turn is
+    ended (None = this guard never ends it; 1 = the next one does).
+    `pattern_spent`: this pattern has had every warning it gets, so its next
+    detection ends the turn whenever it comes, also after other calls.
+    `turn_spent`: the turn has warned as many distinct patterns as it warns
+    (`stuck_nudge_max_per_turn`), so the first detection of any other one ends
+    it. `next_repeat_ends`: said by the side-effect guard, which never ends
+    the turn itself: the stuck-streak guard will, on the next identical
+    response, and this is the test that will do it ("hits", "span" or "cap").
+    `can_ask`: the run may put a question to the person (`ask_user` is in its
+    allowed tools), which is the one thing inside a turn that clears the
+    counts. `first`: this is the batch's first reply, which alone carries what
+    is true of the batch as a whole.
+
+    BUILT FROM THIS CALL (operator, 2026-11-17: "always build a dynamic and
+    informative and accurate error response"): which iteration the same call
+    ran in, what the tool said then (`_earlier_failure`), and where the full
+    result is. The first cut answered every refusal with the same block of
+    advice.
+
+    ONLY WHAT THE LOOP KNOWS, AND NO ARITHMETIC. Four adversarial reviews
+    (2026-11-17) each found a sentence here that was false in some reachable
+    state: a countdown in "more times" (a call slipped in between restarts the
+    run-up), a count "in a row" (a verifier-forced call is not a cycle), "no
+    wait between them" (a person may have answered), "the same state" (the
+    call itself may have changed it), "it will not be attempted again" (it is,
+    once something else has run), "only this call" (a batch is compared whole,
+    in order). And live forensics before them (2026-08-21): "repeating it will
+    not produce a different result" is false for a poll-until-ready tool, and
+    a model that weighed it against its tool's own "poll again" believed the
+    tool. So nothing here predicts or interprets: it quotes, it points, it
+    gives the way out for a model that is waiting (with it, the same model
+    complied 5 times out of 5), and its warning says what the loop does next,
+    in the loop's own terms.
+
+    EVERY WAY THE TURN CAN BE ENDED NEXT IS SAID BEFORE IT HAPPENS (review
+    2026-11-29). Three things end it, and the reply used to speak of one:
+    - the next identical response (`remaining == 1`);
+    - a later detection of the same pattern, after other calls. Detections
+      are counted per pattern for the whole turn, so a model that obeyed
+      "if your next response repeats this one" by making another call first
+      was still stopped on its way back, unwarned (`pattern_spent`: only then
+      is the warning called the last one);
+    - the first detection of a pattern that was never warned, once the turn
+      has warned its share of distinct ones. Four different calls that each
+      failed once and were each retried once ended the turn on the fourth
+      retry with no reply at all (`turn_spent`).
+    Each is worded by where the loop acts: "where you would be warned about
+    it again". Not "the next time this is refused": the side-effect guard also
+    refuses a repeat, never counts, and never ends the turn. When ITS refusal
+    is the last thing before a stop (the call ran again after a different one,
+    succeeded, and came straight back), it says so (`next_repeat_ends`). And
+    each lasts as long as the count it reads, which a question put to the
+    person clears (`handle_user_response_node`): that is said to a run that
+    can ask one, and to no other (`can_ask`).
+
+    WHAT THE LOOP DOES WITH THE CALL NEXT is said too: it runs again after a
+    different call. "Change the call before you send it again" was not that:
+    a failing test command, sent again unchanged after an edit, runs.
+    """
     if suppressed:
-        # Entity/visit lane (c2447 chrome class): the same correction with NO
-        # loop vocabulary, no cycle counts and no batch dump — this text rides
-        # the conversation the visitor's reply is written from, exactly like
-        # the suppressed conclude directive.
-        return (
-            "That attempt has already been made and returned the same result, so it was not "
-            "repeated. Try a different approach, or reply now with what you already have — in "
-            "your own words."
-        )
-
-    sigs: list[str] = []
-    for c in recent[: (1 if kind == "repeat" else 2)]:
-        calls = c.get("tool_calls")
-        if not isinstance(calls, list):
-            continue
-        for tc in calls:
-            if isinstance(tc, dict):
-                sig = _tool_call_signature(str(tc.get("name") or ""), tc.get("arguments"))
-                if sig not in sigs:
-                    sigs.append(sig)
-
-    # The DIAGNOSIS of the repeated batch, not just its echo: same builder the
-    # first failure used, so the escalation says something more than "you did
-    # it again" — it re-states which argument is wrong and what to run instead.
-    diagnoses: list[str] = []
-    seen_sigs: set = set()
-    for c in recent:
-        obs_here = c.get("observations")
-        calls_here = c.get("tool_calls")
-        if not isinstance(obs_here, list) or not isinstance(calls_here, list):
-            continue
-        for o in obs_here:
-            if not isinstance(o, dict) or o.get("success") is True:
-                continue
-            args = {}
-            for tc in calls_here:
-                if isinstance(tc, dict) and tc.get("call_id") == o.get("call_id"):
-                    args = tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
-                    break
-            out = o.get("output")
-            err_text = str(o.get("error") or "")
-            if isinstance(out, dict) and str(out.get("rendered") or ""):
-                err_text = str(out.get("rendered"))
-            elif isinstance(out, str) and out.strip() and not err_text:
-                err_text = out
-            d = diagnose_tool_failure(
-                name=str(o.get("name") or ""),
-                arguments=args,
-                error_text=err_text,
-                tool_specs=tool_specs,
-                available_tools=available_tools or [],
-                transcript_text=evidence_text,
-            )
-            if d is None or d["signature"] in seen_sigs:
-                continue
-            seen_sigs.add(d["signature"])
-            diagnoses.append(str(d["text"]))
-
-    obs_lines: list[str] = []
-    seen: set = set()
-    for c in recent:
-        obs_list = c.get("observations")
-        if not isinstance(obs_list, list):
-            # Malformed scratchpad must not kill a run from inside a guard.
-            # Skipped, not swallowed: the nudge simply carries no observation
-            # echo, and the batch + count still reach the model.
-            continue
-        for o in obs_list:
-            if not isinstance(o, dict):
-                continue
-            ok = bool(o.get("success"))
-            text = str((o.get("output") if ok else (o.get("error") or o.get("output"))) or "").strip()
-            if len(text) > 800:
-                # 800, not 300: a tool's refusal often ENDS with the way out
-                # ("use read_file / web_search instead"), and clipping the
-                # advice out of the echo defeats the nudge. Long dumps are
-                # still bounded, and marked.
-                #[WARNING:TRUNCATION] bounded observation echo in the stuck nudge (full text stays in the transcript)
-                text = f"{text[:799]}… (truncated, {len(text):,} chars total — the full output is above in this conversation)"
-            line = f"- {str(o.get('name') or 'tool')}: {'ok' if ok else 'FAILED'} — {text or '(no output)'}"
-            if line in seen:
-                continue
-            seen.add(line)
-            obs_lines.append(line)
-    extra_obs = 0
-    if len(obs_lines) > 6:
-        extra_obs = len(obs_lines) - 6
-        obs_lines = obs_lines[:6]
-
-    shape = (
-        f"you proposed the EXACT SAME tool batch {span} times in a row"
-        if kind == "repeat"
-        else f"you alternated between the same two tool batches for {span} cycles"
-    )
-    parts = [
-        f"[loop guard] You are stuck: {shape}, and this last one was NOT executed.",
-        "",
-        "The batch you keep proposing:",
-    ]
-    parts.extend(f"- {sg}" for sg in (sigs or ["(unavailable)"]))
-    if diagnoses:
-        parts.append("")
-        parts.append("Why it keeps failing:")
-        parts.extend(diagnoses[:3])
-    elif obs_lines:
-        parts.append("")
-        parts.append("What it returned:")
-        parts.extend(obs_lines)
-        if extra_obs:
-            parts.append(f"- … and {extra_obs} more observation(s) of the same batch")
-    # NO UNPROVABLE CLAIMS. The first cut said "repeating it will not produce
-    # a different result", which is not something this guard can know — and
-    # for a poll-until-ready tool it is simply false. Live forensics
-    # (2026-08-21) caught a model weighing that sentence against its tool's
-    # own "poll again with the SAME job_id" and, correctly, believing the
-    # tool. State only what is true: the answers have been identical, and
-    # this loop has no wait in it.
-    lead = (
-        f"You have already received that same answer {span} times, and your calls are issued "
-        "back-to-back with no wait between them — an identical call now is answered from the "
-        "same state."
-        if verdict.get("answered")
-        else "That batch is not being executed any more."
-    )
-    parts.extend(
-        [
-            "",
-            f"{lead} Change strategy NOW — do exactly one of:",
-            "1) Use a DIFFERENT tool, or the same tool with materially different arguments, to reach the same goal.",
-            "2) If what you already have is enough, answer now with NO tool calls.",
-            "3) If you are WAITING on something external (a job, a build, a service that is down), STOP and say so "
-            "in your answer — repeating the call inside this turn does not make the wait shorter, and the operator "
-            "can re-run you later.",
-            "4) If the goal is unreachable with the tools available, say so plainly and give the best answer you can from the evidence.",
-        ]
-    )
-    parts.append("")
-    if remaining is not None and remaining > 0:
-        parts.append(
-            f"Do NOT propose that batch again: {remaining} more repetition(s) and this turn will be ended "
-            "for you and you will be forced to conclude with whatever you have."
+        # Entity/visit lane (c2447 chrome class): the same correction with no
+        # loop vocabulary and no warning.
+        made = "That attempt has already been made, so it was not repeated."
+        if not first:
+            return made
+        return f"{made} Try a different approach, or reply now with what you already have — in your own words."
+    when = f"in iteration {ran_in}" if ran_in is not None else "earlier in this turn"
+    if kind == "oscillation":
+        # The alternation verdict compares calls, never answers, and a
+        # different batch ran in between: nothing is said about results.
+        # "Responses", not "sets of calls": the two may be the same calls in
+        # two orders.
+        lines = ["Not run: you are alternating between the same two responses."]
+    elif previous is None:
+        lines = ["Not run: you already sent this exact call in this turn."]
+    elif previous.get("success") is True:
+        lines = [f"Not run: this is the same call you made {when}. Its result is the reply to that call, above."]
+    else:
+        lines = [f"Not run: this is the same call you made {when}, which failed.", *_earlier_failure(previous)]
+        lines.append("Its result is the reply to that call, above.")
+    if not first:
+        return "\n".join(lines)
+    if previous is not None:
+        lines.append(
+            "It runs again after a different call. Make that call, or answer with what you have. If you are waiting "
+            "for something external to change (a job, a build, a service), say so in your answer and stop: "
+            "repeating the call does not make the wait shorter."
         )
     else:
-        parts.append("Do NOT propose that batch again.")
-    return "\n".join(parts)
+        lines.append("Make a different call, or answer with what you have.")
+    ended = "this turn is ended and you will have to conclude with what you have."
+    # A sentence below that speaks of the rest of the turn reads a count that
+    # a question to the person clears.
+    rest_of_turn = False
+    if remaining is not None and remaining > 0:
+        if kind == "oscillation":
+            keep = f"Do not carry on alternating: if you do, {ended}"
+            next_one = "goes back to the other one, unchanged"
+            later = "the two can run again after a different call, but this alternation has no warning left"
+        else:
+            # "Unchanged" is the batch as the guard compares it: the same
+            # calls, in the same order, nothing added and nothing removed.
+            keep = f"Do not repeat this response: if you keep sending it, {ended}"
+            next_one = "repeats this one unchanged"
+            later = "it can run again after a different call, but it has no warning left"
+        if remaining > 1:
+            lines.append(keep)
+        elif pattern_spent:
+            lines.append(
+                f"Last warning: if your next response {next_one}, {ended} Later in this turn {later}: where you "
+                "would be warned about it again, the turn is ended instead."
+            )
+            rest_of_turn = True
+        else:
+            # Only the trailing run is one short of its limit
+            # (`stuck_streak_hard_threshold`): after other calls this pattern
+            # is warned again, so this is not called the last warning.
+            lines.append(f"If your next response {next_one}, {ended}")
+    if turn_spent:
+        # "A first warning": a response already warned in this turn is warned
+        # again on its own count.
+        lines.append(
+            "No other response will get a first warning in this turn: if a different call is repeated, or two "
+            "responses alternate, to the point of a first warning, the turn is ended instead."
+        )
+        rest_of_turn = True
+    if next_repeat_ends == "hits":
+        lines.append(f"This response has had its last warning: if your next response repeats it unchanged, {ended}")
+    elif next_repeat_ends == "cap":
+        lines.append(f"This turn has no first warning left: if your next response repeats this one unchanged, {ended}")
+    elif next_repeat_ends is not None:
+        lines.append(f"If your next response repeats this one unchanged, {ended}")
+    if rest_of_turn and can_ask:
+        lines.append("A question you put to the person, once answered or expired, resets this.")
+    return "\n".join(lines)
 
 
 _FINALISH_RE = re.compile(
@@ -2198,7 +2242,7 @@ def create_react_workflow(
                 for o in c.get("observations", []) if isinstance(o, dict) and o.get("call_id")
             }
             for message in context.get("messages", []):
-                if not isinstance(message, dict) or message.get("role") != "tool":
+                if not isinstance(message, dict) or message.get("role") != "tool" or _is_refusal(message):
                     continue
                 metadata = message.get("metadata") or {}
                 call_id = message.get("tool_call_id") or (metadata.get("call_id") if isinstance(metadata, dict) else None)
@@ -2276,6 +2320,94 @@ def create_react_workflow(
         if tool_calls:
             cycle["tool_calls"] = [tc.__dict__ for tc in tool_calls]
 
+            turn_fence_raw = scratchpad.get("turn_first_cycle")
+            turn_fence = max(0, turn_fence_raw) if isinstance(turn_fence_raw, int) else 0
+
+            def _record_proposal() -> None:
+                """The model's turn joins the transcript: its words and the
+                calls it announced, ids stamped once (mission A3)."""
+                ensure_tool_call_ids(tool_calls)
+                context["messages"].append(
+                    _new_assistant_message_with_tool_calls(
+                        ctx,
+                        content=str(transcript_content or ""),
+                        tool_calls=tool_calls,
+                        metadata={"kind": "tool_calls", "cycle": cycle_i},
+                    )
+                )
+
+            def _refuse_batch(
+                *,
+                kind: str,
+                remaining: Optional[int],
+                pattern_spent: bool = False,
+                turn_spent: bool = False,
+                next_repeat_ends: Optional[str] = None,
+            ) -> StepPlan:
+                """Answer the proposed batch WITHOUT running it.
+
+                The proposal and one reply per call join the durable
+                transcript, exactly where an executed batch and its results
+                would: the model reads the refusal as the answer to the call it
+                just made, and the next prompt is a strict extension of this
+                one. (A refusal that left no trace made the next prompt
+                byte-identical to the last, so the same call came back: run
+                4e6d5fef, 2026-11-17.) The cycle keeps no observations and is
+                marked skipped, so both guards still judge against the cycles
+                that really executed (0029 #7).
+                """
+                ran_in, previous = (
+                    _earlier_run(scratchpad.get("cycles"), turn_fence=turn_fence) if kind == "repeat" else (None, [])
+                )
+
+                # What the wire announces: a call with no name is not on it.
+                announced = [(i, tc) for i, tc in enumerate(tool_calls) if str(tc.name or "").strip()]
+                # Whether this run can put a question to the person is read
+                # where the act node reads it before it lets `ask_user` run:
+                # the run's effective allowlist.
+                can_ask = (pattern_spent or turn_spent) and "ask_user" in _effective_allowlist(runtime_ns)
+
+                def reply(i: int, *, first: bool) -> str:
+                    return _refusal_reply(
+                        kind=kind,
+                        previous=previous[i] if i < len(previous) else None,
+                        ran_in=ran_in,
+                        remaining=remaining,
+                        pattern_spent=pattern_spent,
+                        turn_spent=turn_spent,
+                        next_repeat_ends=next_repeat_ends,
+                        can_ask=can_ask,
+                        first=first,
+                        suppressed=suppress_loop_tail(runtime_ns),
+                    )
+
+                # Every reply is built BEFORE the transcript is touched: a
+                # proposal must never be recorded without its answers.
+                replies = [reply(i, first=(n == 0)) for n, (i, _tc) in enumerate(announced)]
+                if announced:
+                    _record_proposal()
+                    for (_i, tc), text in zip(announced, replies):
+                        name = str(tc.name).strip()
+                        context["messages"].append(
+                            _new_message(
+                                ctx,
+                                role="tool",
+                                content=logic.format_observation(name=name, output=text, success=False),
+                                # It did not succeed (`success`), and it was
+                                # never executed (`executed`, what `_is_refusal`
+                                # reads).
+                                metadata={"name": name, "call_id": tc.call_id, "success": False, "executed": False},
+                            )
+                        )
+                else:
+                    # A call with no name is never announced on the wire, so
+                    # there is no call to answer: the reply rides the loop's
+                    # note lane instead. Silence is not an option here either.
+                    _push_inbox(runtime_ns, reply(0, first=True))
+                cycle["repeat_skipped"] = True
+                temp["pending_tool_calls"] = []
+                return StepPlan(node_id="parse", next_node="reason")
+
             # Stuck-streak termination (backlog 0017 work half, claimed
             # work:abstractagent-0017): N consecutive identical tool batches
             # (default 3 — "two identical calls = strong stuck signal, three
@@ -2293,10 +2425,16 @@ def create_react_workflow(
             # NUDGE-THEN-STOP (operator directive, 2026-08-21). The first
             # detection used to END the turn, so the loop was named to the
             # model only in the conclusion prompt — after its last chance to
-            # act on it. It now costs a nudge first: the batch, the count, the
-            # observations it keeps getting back, and what will happen if it
-            # does it again. The turn is ended only when the model repeats the
-            # pattern anyway.
+            # act on it. It is now told first, and the turn is ended only when
+            # it repeats the pattern anyway.
+            #
+            # ANSWERED IN PLACE, EVERY TIME (operator, 2026-11-17). The refused
+            # batch and one reply per call join the transcript (`_refuse_batch`,
+            # `_refusal_reply`): that it was not run, what the same call
+            # returned when it ran, the ways out, and a warning that becomes
+            # the last one. Until then the warning was one guidance message per
+            # pattern, later repeats were refused in silence, and the model
+            # was re-sent the prompt it had just answered.
             #
             # ESCALATION COUNTS DETECTIONS, NOT THE TRAILING SPAN. The first
             # cut of this policy stopped at `nudge_span + 2`, and the trailing
@@ -2310,11 +2448,12 @@ def create_react_workflow(
             #
             # `_runtime.stuck_streak_hard_threshold`:
             #   absent      = default — stop on the pattern's 3rd detection
-            #                 (nudged once, ignored twice = the operator's
-            #                 X+2; for an uninterrupted repeat that is still
-            #                 exactly span 5 with the default threshold 3).
-            #   0/negative  = never hard-stop: nudge only, `max_iterations`
-            #                 is the real backstop.
+            #                 (refused and answered twice, ended on the third
+            #                 = the operator's X+2; for an uninterrupted
+            #                 repeat that is still exactly span 5 with the
+            #                 default threshold 3).
+            #   0/negative  = never hard-stop: every detection is refused and
+            #                 answered, `max_iterations` is the real backstop.
             #   >= 2        = ALSO stop as soon as the trailing span reaches
             #                 this number (set it equal to
             #                 `stuck_streak_threshold` to restore the
@@ -2325,7 +2464,9 @@ def create_react_workflow(
             # a fresh id) mints a new pattern key every time, so per-pattern
             # counting alone never escalates — adversarial review drove 8
             # nudges and 0 stops that way. After this many distinct nudges in
-            # one turn, the next stuck pattern ends the turn instead.
+            # one turn, the next stuck pattern ends the turn instead. The
+            # refusal that uses the last of them says so (`turn_spent`): the
+            # stop that follows it has no reply of its own to say it in.
             try:
                 raw_thresh = runtime_ns.get("stuck_streak_threshold") if isinstance(runtime_ns, dict) else None
                 streak_threshold = 3 if raw_thresh is None else int(raw_thresh)
@@ -2342,8 +2483,7 @@ def create_react_workflow(
             except (TypeError, ValueError):
                 max_nudges_per_turn = 3
             # A repeat whose every answer was an ERROR trips one repeat
-            # earlier: observe_node already handed the model a diagnosis of
-            # that exact failure (arguments, cause, alternative), so a second
+            # earlier: the tool has already said why it failed, so a second
             # identical batch is a model ignoring an explanation, not a model
             # that lacks one. Ambiguous or succeeding repeats keep the
             # 3-strike threshold.
@@ -2353,11 +2493,35 @@ def create_react_workflow(
             except (TypeError, ValueError):
                 failing_threshold = 2
             failing_threshold = max(2, failing_threshold)
-            if streak_threshold >= 2:
-                turn_fence_raw = scratchpad.get("turn_first_cycle")
-                turn_fence = max(0, turn_fence_raw) if isinstance(turn_fence_raw, int) else 0
-                verdict = _repeat_streak_verdict(
-                    scratchpad.get("cycles"),
+            if hard_threshold is not None and hard_threshold <= 0:
+                hard_span: Optional[int] = None
+                hard_hits: Optional[int] = None
+            elif hard_threshold is not None:
+                # An explicit number means BOTH doors: the pattern may
+                # run that many trailing cycles, or be caught that many
+                # times — whichever comes first. Span alone would leave
+                # the interleave evasion open at every setting.
+                hard_span = max(2, hard_threshold)
+                hard_hits = max(2, hard_threshold)
+            else:
+                hard_span = None
+                hard_hits = 3  # answered twice, ended on the third
+            nudged = scratchpad.get("stuck_nudged")
+            if not isinstance(nudged, dict):
+                nudged = {}
+
+            # The verdict and the stop are each ONE piece of code, used twice:
+            # for the response just parsed, and — when the side-effect guard
+            # below refuses it — for the same response sent once more, so that
+            # refusal can say what the next one meets. Same code, so the two
+            # cannot disagree.
+            def _stuck_verdict(cycles_view: Any) -> Optional[Dict[str, Any]]:
+                """The stuck pattern ending at the last cycle of `cycles_view`
+                that has reached its threshold, or None."""
+                if streak_threshold < 2:
+                    return None
+                found = _repeat_streak_verdict(
+                    cycles_view,
                     turn_fence=turn_fence,
                     # Scan at the LOWER of the two thresholds; the applicable
                     # one is chosen below once the streak's failure class is
@@ -2366,115 +2530,110 @@ def create_react_workflow(
                     # An operator-set span threshold must be REACHABLE: the
                     # scan stops collecting at `max_span`, so a
                     # `stuck_streak_hard_threshold` of 100 against the default
-                    # depth of 24 could never fire (adversary: the nudge even
-                    # promised "97 more repetitions" that would never arrive).
+                    # depth of 24 could never fire.
                     max_span=max(24, hard_threshold or 0),
                 )
-                if verdict is not None:
-                    applicable = failing_threshold if verdict.get("failed") else streak_threshold
-                    if int(verdict.get("span") or 0) < applicable and verdict.get("kind") == "repeat":
-                        verdict = None
-                if verdict is not None:
-                    key = str(verdict.get("key") or "")
-                    span = int(verdict.get("span") or 0)
-                    nudged = scratchpad.get("stuck_nudged")
-                    if not isinstance(nudged, dict):
-                        nudged = {}
-                    prior = nudged.get(key)
-                    prior = prior if isinstance(prior, dict) else None
-                    hits = (int(prior.get("hits") or 0) if prior else 0) + 1
-                    already_nudged = prior is not None
+                if found is not None:
+                    applicable = failing_threshold if found.get("failed") else streak_threshold
+                    if int(found.get("span") or 0) < applicable and found.get("kind") == "repeat":
+                        return None
+                return found
 
-                    if hard_threshold is not None and hard_threshold <= 0:
-                        hard_span: Optional[int] = None
-                        hard_hits: Optional[int] = None
-                    elif hard_threshold is not None:
-                        # An explicit number means BOTH doors: the pattern may
-                        # run that many trailing cycles, or be caught that many
-                        # times — whichever comes first. Span alone would leave
-                        # the interleave evasion open at every setting.
-                        hard_span = max(2, hard_threshold)
-                        hard_hits = max(2, hard_threshold)
-                    else:
-                        hard_span = None
-                        hard_hits = 3  # nudged once, ignored twice
+            def _stop_test(found: Dict[str, Any]) -> Tuple[Optional[str], int, bool]:
+                """Which test ends the turn at this detection — "hits", "span",
+                "cap" — or None; with the pattern's detection count including
+                this one, and whether it was detected before in this turn."""
+                prior = nudged.get(str(found.get("key") or ""))
+                prior = prior if isinstance(prior, dict) else None
+                hits = (int(prior.get("hits") or 0) if prior else 0) + 1
+                already_nudged = prior is not None
+                test: Optional[str] = None
+                if hard_hits is not None:
+                    if hits >= hard_hits:
+                        test = "hits"
+                    elif hard_span is not None and int(found.get("span") or 0) >= hard_span:
+                        test = "span"
+                    elif (
+                        not already_nudged
+                        and max_nudges_per_turn > 0
+                        and len(nudged) >= max_nudges_per_turn
+                    ):
+                        # A NEW pattern, and this turn has already spent
+                        # its nudges on others. Drifting arguments are not
+                        # a fresh chance, they are the same failure wearing
+                        # a new key.
+                        test = "cap"
+                return test, hits, already_nudged
 
-                    stop = False
-                    if hard_hits is not None:
-                        if hits >= hard_hits:
-                            stop = True
-                        elif hard_span is not None and span >= hard_span:
-                            stop = True
-                        elif (
-                            not already_nudged
-                            and max_nudges_per_turn > 0
-                            and len(nudged) >= max_nudges_per_turn
-                        ):
-                            # A NEW pattern, and this turn has already spent
-                            # its nudges on others. Drifting arguments are not
-                            # a fresh chance, they are the same failure wearing
-                            # a new key.
-                            stop = True
+            verdict = _stuck_verdict(scratchpad.get("cycles"))
+            if verdict is not None:
+                key = str(verdict.get("key") or "")
+                span = int(verdict.get("span") or 0)
+                stop_test, hits, already_nudged = _stop_test(verdict)
 
-                    if stop:
-                        # It was told, and did it anyway. End the turn exactly
-                        # as before — the conclusion path is unchanged.
-                        scratchpad["stuck_streak"] = {
+                if stop_test is not None:
+                    # It was told, and did it anyway. End the turn exactly
+                    # as before — the conclusion path is unchanged.
+                    scratchpad["stuck_streak"] = {
+                        **verdict,
+                        "cycle": cycle_i,
+                        "hits": hits,
+                        "nudged": already_nudged,
+                    }
+                    emit(
+                        "stuck_streak",
+                        {
                             **verdict,
                             "cycle": cycle_i,
+                            "action": "stopped",
                             "hits": hits,
                             "nudged": already_nudged,
-                        }
-                        emit(
-                            "stuck_streak",
-                            {
-                                **verdict,
-                                "cycle": cycle_i,
-                                "action": "stopped",
-                                "hits": hits,
-                                "nudged": already_nudged,
-                            },
-                        )
-                        temp["pending_tool_calls"] = []
-                        return StepPlan(node_id="parse", next_node="max_iterations")
-
-                    nudged[key] = {"span": span, "hits": hits}
-                    scratchpad["stuck_nudged"] = nudged
-                    if not already_nudged:
-                        remaining = (hard_hits - hits) if hard_hits is not None else None
-                        _push_inbox(
-                            runtime_ns,
-                            _stuck_nudge_message(
-                                scratchpad.get("cycles"),
-                                verdict=verdict,
-                                turn_fence=turn_fence,
-                                remaining=remaining,
-                                suppressed=suppress_loop_tail(runtime_ns),
-                                tool_specs=getattr(logic, "tools", None),
-                                available_tools=_tool_names_of(logic),
-                                evidence_text=_evidence_text(context),
-                            ),
-                        )
-                        emit("stuck_streak", {**verdict, "cycle": cycle_i, "action": "nudged", "hits": hits})
-                    else:
-                        # Already nudged for THIS pattern and not yet at the
-                        # stop: keep the loop honest (do not execute the batch
-                        # again) but do not repeat the nudge.
-                        emit(
-                            "stuck_streak",
-                            {**verdict, "cycle": cycle_i, "action": "repeat_after_nudge", "hits": hits},
-                        )
-
-                    # The proposed batch is recorded but NOT executed, and the
-                    # cycle is marked so the guard below still judges against
-                    # cycles whose observations are real (0029 #7).
-                    cycle["repeat_skipped"] = True
+                        },
+                    )
                     temp["pending_tool_calls"] = []
-                    return StepPlan(node_id="parse", next_node="reason")
+                    return StepPlan(node_id="parse", next_node="max_iterations")
+
+                nudged[key] = {"span": span, "hits": hits}
+                scratchpad["stuck_nudged"] = nudged
+                # EVERY detection is answered (operator, 2026-11-17: "you
+                # send back an informative message to the AI"). The first
+                # cut warned once per pattern and refused later repeats in
+                # silence, which re-sent the model the very prompt it had
+                # just answered. How close the stop is: the nearer of the
+                # two doors above, for a pattern that simply continues.
+                hits_left = (hard_hits - hits) if hard_hits is not None else None
+                span_left = (hard_span - span) if hard_span is not None else None
+                doors = [left for left in (hits_left, span_left) if left is not None]
+                emit(
+                    "stuck_streak",
+                    {
+                        **verdict,
+                        "cycle": cycle_i,
+                        "action": "repeat_after_nudge" if already_nudged else "nudged",
+                        "hits": hits,
+                    },
+                )
+                return _refuse_batch(
+                    kind=str(verdict.get("kind") or "repeat"),
+                    remaining=min(doors) if doors else None,
+                    # The two stops a pattern that does NOT simply continue
+                    # can meet, each read off the test that makes it above:
+                    # `hits` is kept for the turn, so one short of
+                    # `hard_hits` means this pattern's next detection ends
+                    # the turn whatever ran in between; and a full nudge
+                    # ledger means the same for any pattern not in it.
+                    pattern_spent=hits_left == 1,
+                    turn_spent=(
+                        hard_hits is not None
+                        and max_nudges_per_turn > 0
+                        and len(nudged) >= max_nudges_per_turn
+                    ),
+                )
 
             # Loop guard: some models may repeat the exact same tool calls (including side effects)
             # even after receiving successful observations. Skip executing duplicates to avoid
             # repeatedly overwriting files or re-running commands.
+            repeats_a_done_side_effect = False
             try:
                 # Shared classifier (generation_params.is_side_effect_tool,
                 # 0030 promoted 2026-07-14): curated names + the mcp:: prefix
@@ -2495,8 +2654,6 @@ def create_react_workflow(
                     # judges against a prior turn's cycle (repeating the same
                     # search days later in one visit is legitimate). Plain task
                     # runs never set the fence: whole-run scan, unchanged.
-                    turn_fence_raw = scratchpad.get("turn_first_cycle")
-                    turn_fence = max(0, turn_fence_raw) if isinstance(turn_fence_raw, int) else 0
                     prev_cycle: Optional[Dict[str, Any]] = None
                     if isinstance(cycles_list, list) and len(cycles_list) >= 2:
                         for idx in range(len(cycles_list) - 2, turn_fence - 1, -1):
@@ -2542,23 +2699,29 @@ def create_react_workflow(
                         prev_fps = _cycle_fps(prev_cycle)
                         cur_fps = [_tool_call_fingerprint(tc.name, tc.arguments) for tc in tool_calls]
                         if prev_fps and prev_fps == cur_fps:
-                            _push_inbox(
-                                runtime_ns,
-                                "You are repeating the exact same tool calls as the previous cycle, and they already succeeded.\n"
-                                "Do NOT execute them again (to avoid duplicate side effects).\n"
-                                "Instead, use the existing tool outputs and provide the final answer with NO tool calls.",
-                            )
-                            emit("parse_repeat_tool_calls", {"cycle": cycle_i, "count": len(tool_calls)})
-                            # Synthetic skip marker (0029 #7): this cycle
-                            # recorded the proposed batch but executed nothing
-                            # — mark it so the NEXT identical batch's scan
-                            # skips it and still judges against the cycle
-                            # whose observations are real.
-                            cycle["repeat_skipped"] = True
-                            temp["pending_tool_calls"] = []
-                            return StepPlan(node_id="parse", next_node="reason")
+                            repeats_a_done_side_effect = True
             except Exception:
                 pass
+            if repeats_a_done_side_effect:
+                # Refused OUTSIDE the catch-all above: a refusal that failed
+                # half-way must never fall through to running the side effect
+                # again. Same answer as the stuck-streak guard gives, with no
+                # warning — this guard never ends the turn.
+                emit("parse_repeat_tool_calls", {"cycle": cycle_i, "count": len(tool_calls)})
+                # This guard never ends the turn, but the stuck-streak guard
+                # may be one identical response from doing it: the pattern has
+                # had its last warning, or the turn has none left for a new
+                # one, and this refusal is the last thing the model reads
+                # before the stop (review 2026-11-29). So the same verdict and
+                # the same stop test are run on the cycles as they will stand
+                # if this response comes back unchanged: this cycle refused,
+                # and the same calls proposed once more.
+                ahead = _stuck_verdict([*scratchpad["cycles"], {"tool_calls": cycle["tool_calls"], "observations": []}])
+                return _refuse_batch(
+                    kind="repeat",
+                    remaining=None,
+                    next_repeat_ends=_stop_test(ahead)[0] if ahead is not None else None,
+                )
 
             try:
                 read_hint = detect_nearby_same_file_staircase(
@@ -2619,15 +2782,7 @@ def create_react_workflow(
             # `web_search` calls -> 3 "missing" placeholders + a 13,585-char user
             # carrier holding the actual search results. Stamping the id HERE,
             # once, before either consumer reads the list, is the whole fix.
-            ensure_tool_call_ids(tool_calls)
-            context["messages"].append(
-                _new_assistant_message_with_tool_calls(
-                    ctx,
-                    content=str(transcript_content or ""),
-                    tool_calls=tool_calls,
-                    metadata={"kind": "tool_calls", "cycle": cycle_i},
-                )
-            )
+            _record_proposal()
             temp["pending_tool_calls"] = [tc.__dict__ for tc in tool_calls]
             if public_update is not None:
                 ids = [tc.call_id for tc in tool_calls]
@@ -3386,10 +3541,14 @@ def create_react_workflow(
         obs_list: list[dict[str, Any]] = []
         ran_names: list[str] = []
         captured_media: list[Any] = []
-        # Captured BEFORE this batch's own tool messages are appended below: a
-        # failing call's error text usually echoes the very argument that was
-        # wrong, and an echo must never count as the value's provenance.
-        evidence_before_batch = _evidence_text(context)
+        # A FAILED CALL'S REPLY IS THE TOOL'S REPLY, UNCHANGED (operator,
+        # 2026-11-17: "never say something that generic to the llm"). The loop
+        # used to add a diagnosis here, and every version of it misled: the
+        # pattern-classified one (2026-08-22) in 31 of 34 notes about failed
+        # shell commands, and the "exact" one that replaced it flagged a path
+        # to a file that exists (the model had joined a directory and a file
+        # name it was given separately). What a failure means is the tool's
+        # to say; see tool_failure_hints.
         for r in results:
             if not isinstance(r, dict):
                 continue
@@ -3442,90 +3601,6 @@ def create_react_workflow(
                     "rendered": rendered,
                 }
             )
-
-        # FIRST-FAILURE DIAGNOSIS (operator directive, 2026-08-21). The loop
-        # used to say nothing when a call failed, and only scolded the model
-        # once it had failed the SAME way three times — by which point three
-        # iterations were gone and the message still named no parameter, no
-        # cause and no alternative. A failure the model can diagnose is a
-        # failure it can fix on the next cycle, so the diagnosis rides the
-        # FIRST one. Nothing is invented: the call's own arguments, the
-        # verbatim error, this run's toolset, and what the environment has
-        # actually said. `diagnose_tool_failure` returns None rather than pad.
-        try:
-            sent = scratchpad.get("tool_hint_sigs")
-            if not isinstance(sent, list):
-                sent = []
-            fresh: list[dict[str, str]] = []
-            skipped_dupes = 0
-            tool_names_here = _tool_names_of(logic)
-            for o in obs_list:
-                out = o.get("output")
-                err_text = str(o.get("error") or "")
-                if o.get("success") is True:
-                    # `success: True` with an error sentence in the body is
-                    # how a large share of this framework's tools report
-                    # failure (abstractcore's common_tools return
-                    # "Error: File ... does not exist" as a plain string).
-                    body = out if isinstance(out, str) else str(o.get("rendered") or "")
-                    if not output_reads_as_error(body):
-                        continue
-                    if not err_text:
-                        err_text = body
-                if isinstance(out, dict):
-                    rendered_err = str(out.get("rendered") or "")
-                    if rendered_err:
-                        err_text = rendered_err
-                elif isinstance(out, str) and out.strip() and not err_text:
-                    err_text = out
-                call_args = {}
-                for tc in (temp.get("current_tool_batch") or []) if isinstance(temp.get("current_tool_batch"), list) else []:
-                    if isinstance(tc, dict) and tc.get("call_id") == o.get("call_id"):
-                        call_args = tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
-                        break
-                if not call_args and isinstance(last_cycle, dict):
-                    for tc in last_cycle.get("tool_calls") or []:
-                        if isinstance(tc, dict) and tc.get("call_id") == o.get("call_id"):
-                            call_args = tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
-                            break
-                d = diagnose_tool_failure(
-                    name=str(o.get("name") or ""),
-                    arguments=call_args,
-                    error_text=err_text,
-                    tool_specs=getattr(logic, "tools", None),
-                    available_tools=tool_names_here,
-                    transcript_text=evidence_before_batch,
-                )
-                if d is None:
-                    continue
-                if d["signature"] in sent:
-                    skipped_dupes += 1
-                    continue
-                sent.append(d["signature"])
-                fresh.append(d)
-            if fresh:
-                scratchpad["tool_hint_sigs"] = sent
-                #[WARNING:TRUNCATION] at most 3 diagnoses ride one hint block; the remainder is COUNTED below, never dropped silently
-                block = render_hint_block(fresh[:3])
-                if len(fresh) > 3:
-                    block += f"\n- … and {len(fresh) - 3} further distinct failure(s) in this batch."
-                if skipped_dupes:
-                    block += (
-                        f"\nYou have now hit {skipped_dupes} failure(s) already diagnosed for you earlier "
-                        "in this turn — that diagnosis has not changed."
-                    )
-                if block:
-                    _push_inbox(runtime_ns, block)
-                    emit(
-                        "tool_failure_hint",
-                        {
-                            "count": len(fresh),
-                            "classes": [d["class"] for d in fresh],
-                            "tools": [str(o.get("name") or "") for o in obs_list if o.get("success") is not True][:6],
-                        },
-                    )
-        except Exception as exc:  # never let a HINT break a run
-            emit("tool_failure_hint_error", {"error": f"{type(exc).__name__}: {exc}"})
 
         # Export executed tool names into the turn-capture contract (c2447 F3):
         # the visit workflow's HARVEST folds `turn_captures.tools_ran` into the
@@ -3711,7 +3786,7 @@ def create_react_workflow(
         messages = list(context.get("messages") or [])
         tool_msgs: list[str] = []
         for m in reversed(messages):
-            if not isinstance(m, dict) or m.get("role") != "tool":
+            if not isinstance(m, dict) or m.get("role") != "tool" or _is_refusal(m):
                 continue
             content = m.get("content")
             if isinstance(content, str) and content.strip():
